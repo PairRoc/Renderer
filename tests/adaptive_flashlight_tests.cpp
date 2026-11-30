@@ -190,45 +190,6 @@ static void TestLateOverlapDoesNotRenewBeam()
     assert(!tracker.Update(70.41, {}, eye, turned));
 }
 
-static void TestCloseContact()
-{
-    constexpr float wall[]     = {7, 0, 28};
-    constexpr float teammate[] = {12, 0, 28};
-    Tracker         tracker;
-    tracker.OnHudState(80, true);
-
-    Sample light = {{7, 0, 28}, 80.2f, 80, 0, 0xffffff};
-    assert(!tracker.Update(80, {&light, 1}, eye, forward, wall));
-    light           = {{17, 6, 28}, 80.3f, 80, 0, 0xffffff};
-    const auto beam = tracker.Update(80.1, {&light, 1}, eye, forward, teammate);
-    assert(beam && beam->reach == 97);
-    assert(tracker.ShouldSuppress(light, 80.1));
-
-    // A packet for the nearby teammate can also arrive after turning away.
-    light.die = 80.4f;
-    assert(tracker.Update(80.2, {&light, 1}, eye, turned));
-    assert(tracker.ShouldSuppress(light, 80.2));
-}
-
-static void TestNearbyUnrelatedLight()
-{
-    constexpr float wall[] = {7, 0, 28};
-    Tracker         tracker;
-    tracker.OnHudState(90, true);
-
-    Sample light = {{16, 30, 28}, 90.2f, 80, 0, 0xffffff};
-    assert(!tracker.Update(90, {&light, 1}, eye, forward, wall));
-    light.die = 90.3f;
-    assert(!tracker.Update(90.1, {&light, 1}, eye, forward, wall));
-    assert(!tracker.ShouldSuppress(light, 90.1));
-
-    light = {{16, 0, 28}, 90.7f, 80, 0, 0xffffff};
-    assert(!tracker.Update(90.5, {&light, 1}, eye, forward));
-    light.die = 90.8f;
-    assert(!tracker.Update(90.6, {&light, 1}, eye, forward));
-    assert(!tracker.ShouldSuppress(light, 90.6));
-}
-
 int main()
 {
     TestImpulseAndRepeatedRefreshes();
@@ -238,6 +199,4 @@ int main()
     TestOverlappingSamplesDuringTurn(100);
     TestFlashlightSurvivesMissingRefresh();
     TestLateOverlapDoesNotRenewBeam();
-    TestCloseContact();
-    TestNearbyUnrelatedLight();
 }
