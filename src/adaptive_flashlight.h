@@ -10,6 +10,16 @@
 
 namespace AdaptiveFlashlight
 {
+inline constexpr float CloseImpactDistance = 48;
+inline constexpr float MaxAimDistance      = 8192;
+
+struct AimHit
+{
+    std::array<float, 3>                position{};
+    float                               distance{};
+    std::optional<std::array<float, 3>> playerOrigin{};
+};
+
 struct Sample
 {
     std::array<float, 3> origin{};
@@ -59,12 +69,13 @@ public:
 
     void ClearSamples()
     {
-        m_LastSample = {};
-        m_Reach      = 0;
-        m_Period     = 0.1;
-        m_Jitter     = 0;
-        m_Confirmed  = false;
-        m_Refreshes  = 0;
+        m_LastSample        = {};
+        m_LastMatchedImpact = false;
+        m_Reach             = 0;
+        m_Period            = 0.1;
+        m_Jitter            = 0;
+        m_Confirmed         = false;
+        m_Refreshes         = 0;
         for (auto& recent : m_Recent)
         {
             if (!recent.replaced)
@@ -72,14 +83,22 @@ public:
         }
     }
 
-    std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward)
+    bool ShouldTrack(double now) const
+    {
+        if (m_HudState)
+            return *m_HudState;
+        return m_Confirmed || now <= m_ImpulseUntil || (m_Resume && now <= m_Resume->until);
+    }
+
+    std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward, const std::optional<AimHit>& hit = {})
     {
         UpdateTime(now);
         const bool hudOn = m_HudState.value_or(false);
         if (m_HudState && !hudOn)
             return std::nullopt;
 
-        RecordAim(now, eye, forward);
+        const Aim currentAim{now, {eye[0], eye[1], eye[2]}, {forward[0], forward[1], forward[2]}, hit};
+        RecordAim(currentAim);
 
         const double sinceRefresh = now - m_LastRefresh;
         const double timeout      = m_Confirmed ? HoldTime() + FadeTime : 0.35;
@@ -88,7 +107,7 @@ public:
 
         const bool recentImpulse = now <= m_ImpulseUntil;
         const bool canResume     = m_Resume && now <= m_Resume->until;
-        if (!hudOn && !m_Confirmed && !recentImpulse && !canResume)
+        if (!ShouldTrack(now))
         {
             if (m_Refreshes)
                 ClearSamples();
@@ -96,7 +115,7 @@ public:
         }
 
         const Sample* selected = nullptr;
-        float         reach    = 0;
+        AimMatch      match{};
         if (!m_Refreshes || sinceRefresh >= 0.025)
         {
             for (const auto& sample : samples)
@@ -113,17 +132,17 @@ public:
                     (sample.die <= m_Resume->sample.die || !SameStyle(sample, m_Resume->sample)))
                     continue;
 
-                const float alignedReach = MatchAim(sample, now, eye, forward);
-                if (alignedReach > 0)
+                const AimMatch aligned = MatchAim(sample, currentAim);
+                if (aligned.reach > 0)
                 {
                     selected = &sample;
-                    reach    = alignedReach;
+                    match    = aligned;
                 }
             }
         }
 
         if (selected)
-            Observe(now, *selected, reach, samples);
+            Observe(now, *selected, match, samples);
 
         // An older overlapping sample can become visible in a later frame.
         // Remember it without extending the time the beam stays on.
@@ -131,7 +150,7 @@ public:
         {
             for (const auto& sample : samples)
             {
-                if (sample.die <= m_LastSample.die && IsLiveCandidate(sample, now) && Overlaps(sample, m_LastSample))
+                if (sample.die <= m_LastSample.die && IsLiveCandidate(sample, now) && Overlaps(sample, m_LastSample, m_LastMatchedImpact))
                     Remember(sample);
             }
         }
@@ -161,9 +180,16 @@ public:
 private:
     struct Aim
     {
-        double               time = -1;
-        std::array<float, 3> eye{};
-        std::array<float, 3> forward{};
+        double                time = -1;
+        std::array<float, 3>  eye{};
+        std::array<float, 3>  forward{};
+        std::optional<AimHit> hit{};
+    };
+
+    struct AimMatch
+    {
+        float reach{};
+        bool  matchedImpact{};
     };
 
     static constexpr double FadeTime = 0.1;
@@ -173,36 +199,37 @@ private:
         return std::clamp(2 * m_Period + 2 * m_Jitter, 0.18, 0.45);
     }
 
-    void RecordAim(double now, const float* eye, const float* forward)
+    void RecordAim(const Aim& aim)
     {
         // Sample at most 120 poses per second so high render rates do not
         // shorten the history window.
         const auto& last = m_AimHistory[(m_NextAim + m_AimHistory.size() - 1) % m_AimHistory.size()];
-        if (now - last.time < 1.0 / 120)
+        if (aim.time - last.time < 1.0 / 120)
             return;
-        m_AimHistory[m_NextAim] = {now, {eye[0], eye[1], eye[2]}, {forward[0], forward[1], forward[2]}};
+        m_AimHistory[m_NextAim] = aim;
         m_NextAim               = (m_NextAim + 1) % m_AimHistory.size();
     }
 
-    float MatchAim(const Sample& sample, double now, const float* eye, const float* forward) const
+    AimMatch MatchAim(const Sample& sample, const Aim& currentAim) const
     {
-        if (const float reach = ReachIfAligned(sample, eye, forward); reach > 0)
-            return reach;
+        if (const auto match = MatchPose(sample, currentAim); match.reach > 0)
+            return match;
 
         for (std::size_t i = 0; i < m_AimHistory.size(); ++i)
         {
             const auto& aim = m_AimHistory[(m_NextAim + m_AimHistory.size() - 1 - i) % m_AimHistory.size()];
-            if (now - aim.time > 0.3)
+            if (currentAim.time - aim.time > 0.3)
                 break;
-            if (const float reach = ReachIfAligned(sample, aim.eye.data(), aim.forward.data()); reach > 0)
-                return reach;
+            if (const auto match = MatchPose(sample, aim); match.reach > 0)
+                return match;
         }
-        return 0;
+        return {};
     }
 
-    void Observe(double now, const Sample& sample, float reach, std::span<const Sample> samples)
+    void Observe(double now, const Sample& sample, AimMatch match, std::span<const Sample> samples)
     {
-        const auto previous = m_LastSample;
+        const auto previous              = m_LastSample;
+        const bool previousMatchedImpact = m_LastMatchedImpact;
         if (m_Refreshes)
         {
             const double elapsed = now - m_LastRefresh;
@@ -210,12 +237,13 @@ private:
             m_Period += (elapsed - m_Period) * 0.25;
         }
 
-        m_LastSample  = sample;
-        m_LastRefresh = now;
+        m_LastSample        = sample;
+        m_LastMatchedImpact = match.matchedImpact;
+        m_LastRefresh       = now;
         // A near wall shortens the observed ray. It does not establish a
         // shorter beam for the next view direction.
-        if (reach > m_Reach)
-            m_Reach = reach;
+        if (match.reach > m_Reach)
+            m_Reach = match.reach;
 
         const bool hudOn = m_HudState.value_or(false);
         if (!m_Confirmed && ++m_Refreshes >= (hudOn ? 2 : 3))
@@ -235,7 +263,8 @@ private:
             // A server can deliver overlapping refreshes between frames.
             for (const auto& other : samples)
             {
-                if (IsLiveCandidate(other, now) && (Overlaps(other, sample) || Overlaps(other, previous)))
+                if (IsLiveCandidate(other, now) &&
+                    (Overlaps(other, sample, match.matchedImpact) || Overlaps(other, previous, previousMatchedImpact)))
                     Remember(other);
             }
         }
@@ -287,7 +316,7 @@ private:
             sample.origin == observed.origin && (sample.radius == observed.radius || (sample.decay > 0 && sample.radius < observed.radius));
     }
 
-    static bool Overlaps(const Sample& sample, const Sample& anchor)
+    static bool Overlaps(const Sample& sample, const Sample& anchor, bool matchedImpact)
     {
         const float expiryDelta = sample.die - anchor.die;
         // Compare the visible radius and the radius projected at expiry.
@@ -296,11 +325,9 @@ private:
         const float decayAdjustedDelta = radiusDelta - anchor.decay * expiryDelta;
         const bool  sameRadius         = radiusDelta == 0 ||
             (anchor.decay > 0 && decayAdjustedDelta >= -1 && decayAdjustedDelta <= 1);
-        const float x = sample.origin[0] - anchor.origin[0];
-        const float y = sample.origin[1] - anchor.origin[1];
-        const float z = sample.origin[2] - anchor.origin[2];
+        const float tolerance = matchedImpact ? 16 : 48;
         return sample.rgb == anchor.rgb && sameRadius && sample.decay == anchor.decay &&
-            expiryDelta >= -0.125f && expiryDelta <= 0.125f && x * x + y * y + z * z <= 48 * 48;
+            expiryDelta >= -0.125f && expiryDelta <= 0.125f && DistanceSquared(sample.origin, anchor.origin) <= tolerance * tolerance;
     }
 
     static bool IsLiveCandidate(const Sample& sample, double now)
@@ -309,28 +336,49 @@ private:
         return sample.rgb && remaining > 0 && remaining <= 0.401 && sample.radius > 0 && sample.radius <= 512;
     }
 
-    static float ReachIfAligned(const Sample& sample, const float* eye, const float* forward)
+    static float DistanceSquared(const std::array<float, 3>& from, const std::array<float, 3>& to)
     {
-        const float x     = sample.origin[0] - eye[0];
-        const float y     = sample.origin[1] - eye[1];
-        const float z     = sample.origin[2] - eye[2];
-        const float depth = x * forward[0] + y * forward[1] + z * forward[2];
-        if (!(depth >= 32 && depth <= 8192))
-            return 0;
+        const float x = from[0] - to[0];
+        const float y = from[1] - to[1];
+        const float z = from[2] - to[2];
+        return x * x + y * y + z * z;
+    }
+
+    static AimMatch MatchPose(const Sample& sample, const Aim& aim)
+    {
+        const float x     = sample.origin[0] - aim.eye[0];
+        const float y     = sample.origin[1] - aim.eye[1];
+        const float z     = sample.origin[2] - aim.eye[2];
+        const float depth = x * aim.forward[0] + y * aim.forward[1] + z * aim.forward[2];
+        if (!(depth >= -4 && depth <= MaxAimDistance))
+            return {};
+
+        if (aim.hit)
+        {
+            // Some plugins put the light at the hit player's origin. A close
+            // wall can also put the endpoint inside the muzzle-flash range.
+            const auto& hit = *aim.hit;
+            if ((hit.playerOrigin && DistanceSquared(sample.origin, *hit.playerOrigin) <= 20 * 20) ||
+                (hit.distance <= CloseImpactDistance && DistanceSquared(sample.origin, hit.position) <= 16 * 16))
+                return {(std::max)(0.0f, depth) + sample.radius, true};
+        }
+        if (depth < 32)
+            return {};
 
         // Allow some displacement due to breathing, recoil and network delay.
         const float tolerance      = 20 + depth * 0.06f;
         const float lateralSquared = x * x + y * y + z * z - depth * depth;
         if (!(lateralSquared <= tolerance * tolerance))
-            return 0;
+            return {};
 
-        return depth + sample.radius;
+        return {depth + sample.radius, false};
     }
 
     // Match values instead of slot indices so a reused slot cannot suppress a
     // different effect. Replaced samples stay hidden until their own expiry.
     std::array<Observation, 32> m_Recent{};
     Sample                      m_LastSample{};
+    bool                        m_LastMatchedImpact{};
     std::array<Aim, 48>         m_AimHistory{};
     std::size_t                 m_NextAim{};
     float                       m_Reach{};

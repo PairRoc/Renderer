@@ -1853,8 +1853,27 @@ std::shared_ptr<CDynamicLight> R_GetEngineDynamicLight(int index)
     return dynamicLight;
 }
 
-static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_entity_t* player, float distance, float strength = 1)
+static std::optional<pmtrace_t> R_TraceFlashlight(vec3_t origin, vec3_t end, int flags)
 {
+    const bool isNewSvEngine = g_iEngineType == ENGINE_SVENGINE && g_dwEngineBuildnum >= 10152;
+    const auto traceLine     = isNewSvEngine ? (pmove_10152 ? pmove_10152->PM_PlayerTrace : nullptr) : (pmove ? pmove->PM_PlayerTrace : nullptr);
+    if (!traceLine)
+        return std::nullopt;
+
+    // Trace with the point hull and restore the movement API's hull afterward.
+    auto&     useHull   = isNewSvEngine ? pmove_10152->usehull : pmove->usehull;
+    const int savedHull = useHull;
+    useHull             = 2;
+    const auto trace    = traceLine(origin, end, flags, -1);
+    useHull             = savedHull;
+    return trace;
+}
+
+static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_entity_t* player, float distance, float strength = 1, bool allowCloseImpact = false)
+{
+    if (!(distance > 0.1f))
+        return false;
+
     vec3_t origin, angles;
     vec3_t forward, right, up;
 
@@ -1893,22 +1912,14 @@ static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_enti
         VectorMA(origin, 10, right, origin);
     }
 
-    const bool isNewSvEngine = g_iEngineType == ENGINE_SVENGINE && g_dwEngineBuildnum >= 10152;
-    const auto traceLine     = isNewSvEngine ? (pmove_10152 ? pmove_10152->PM_PlayerTrace : nullptr) : (pmove ? pmove->PM_PlayerTrace : nullptr);
-    if (!traceLine)
-        return false;
-
     vec3_t end;
     VectorMA(origin, distance, forward, end);
-
-    // Trace without hitboxes and restore the movement API's hull afterward.
-    auto&     useHull   = isNewSvEngine ? pmove_10152->usehull : pmove->usehull;
-    const int savedHull = useHull;
-    useHull             = 2;
-    const auto trace    = traceLine(origin, end, PM_GLASS_IGNORE, -1);
-    useHull             = savedHull;
-
-    if (trace.startsolid || trace.fraction * distance < r_flashlight_min_distance->GetValue())
+    // Keep the lamp at its original attachment. For a confirmed nearby
+    // impact, studio hulls and a short clear ray do not cancel the beam.
+    const int  flags = PM_GLASS_IGNORE | (allowCloseImpact ? PM_STUDIO_IGNORE : 0);
+    const auto trace = R_TraceFlashlight(origin, end, flags);
+    if (!trace || trace->startsolid || trace->allsolid ||
+        (!allowCloseImpact && trace->fraction * distance < r_flashlight_min_distance->GetValue()))
         return false;
 
     light.type                = DynamicLightType_Spot;
@@ -1984,6 +1995,28 @@ void R_ProcessEngineDynamicLights()
     }
 }
 
+static std::optional<AdaptiveFlashlight::AimHit> R_TraceAdaptiveFlashlightAim(vec3_t eye, const vec3_t forward, float distance, int localIndex)
+{
+    vec3_t      end;
+    const float length = math_clamp(distance, AdaptiveFlashlight::CloseImpactDistance, AdaptiveFlashlight::MaxAimDistance);
+    VectorMA(eye, length, forward, end);
+    const auto trace = R_TraceFlashlight(eye, end, PM_GLASS_IGNORE | PM_STUDIO_BOX);
+    if (!trace || !(trace->fraction >= 0 && trace->fraction < 1))
+        return std::nullopt;
+
+    const float*               endpos = trace->startsolid ? eye : trace->endpos;
+    AdaptiveFlashlight::AimHit hit{{endpos[0], endpos[1], endpos[2]}, trace->startsolid ? 0.0f : trace->fraction * length};
+    if (pmove && trace->ent > 0 && trace->ent < pmove->numphysent && trace->ent < MAX_PHYSENTS)
+    {
+        const auto& entity = pmove->physents[trace->ent];
+        if (entity.player && entity.info != localIndex)
+            hit.playerOrigin = std::array<float, 3>{entity.origin[0], entity.origin[1], entity.origin[2]};
+    }
+    if (trace->startsolid && !hit.playerOrigin)
+        return std::nullopt;
+    return hit;
+}
+
 static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS>& samples)
 {
     const auto localPlayer = gEngfuncs.GetLocalPlayer();
@@ -1997,16 +2030,17 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
         !R_FlashlightSpotlightsEnabled() || *cl_viewentity != localPlayer->index || !R_IsRenderingFirstPersonView())
         return false;
 
+    bool nativeFlashlight = false;
     for (size_t i = 0; i < g_EngineDynamicLights.size() && i < samples.size(); ++i)
     {
         const auto& light = g_EngineDynamicLights[i];
         if (!light)
             continue;
-        // Prefer the engine's identified flashlight to any inferred source.
+        // Keep the identified beam and still check for a duplicate point light.
         if (light->type == DynamicLightType_Spot && light->source_entity_index == localPlayer->index)
         {
-            s_AdaptiveFlashlightTracker.ClearSamples();
-            return false;
+            nativeFlashlight = true;
+            continue;
         }
 
         const auto& dl = cl_dlights[i];
@@ -2020,18 +2054,21 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
     vec3_t eye, forward, right, up;
     VectorAdd(r_params.simorg, r_params.viewheight, eye);
     AngleVectors(r_params.cl_viewangles, forward, right, up);
-    const auto beam = s_AdaptiveFlashlightTracker.Update(*cl_time, samples, eye, forward);
-    if (!beam)
+    const double now                = *cl_time;
+    const float  configuredDistance = r_flashlight_distance->GetValue();
+    const auto   hit                = s_AdaptiveFlashlightTracker.ShouldTrack(now) ? R_TraceAdaptiveFlashlightAim(eye, forward, configuredDistance, localPlayer->index) : std::nullopt;
+    const auto   beam               = s_AdaptiveFlashlightTracker.Update(now, samples, eye, forward, hit);
+    if (nativeFlashlight || !beam)
         return true;
 
     if (!s_AdaptiveFlashlight)
         s_AdaptiveFlashlight = std::make_shared<CDynamicLight>();
 
     // Draw at the current camera even while the next light sample is in flight.
-    const float   configuredDistance = r_flashlight_distance->GetValue();
-    const float   distance           = min(beam->reach.value_or(configuredDistance), configuredDistance);
-    const color24 color              = {static_cast<unsigned char>(beam->rgb >> 16), static_cast<unsigned char>(beam->rgb >> 8), static_cast<unsigned char>(beam->rgb)};
-    if (R_SetupFlashlight(*s_AdaptiveFlashlight, color, localPlayer, distance, beam->strength))
+    const float   distance    = min(beam->reach.value_or(configuredDistance), configuredDistance);
+    const color24 color       = {static_cast<unsigned char>(beam->rgb >> 16), static_cast<unsigned char>(beam->rgb >> 8), static_cast<unsigned char>(beam->rgb)};
+    const bool    closeImpact = hit && hit->distance <= AdaptiveFlashlight::CloseImpactDistance;
+    if (R_SetupFlashlight(*s_AdaptiveFlashlight, color, localPlayer, distance, beam->strength, closeImpact))
         R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
     return true;
 }

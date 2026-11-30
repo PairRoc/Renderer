@@ -264,6 +264,50 @@ static void TestAnonymousStreamResumesOnMatchingRefreshes()
     }
 }
 
+static void TestCloseWallImpactPreservesOtherLights()
+{
+    Tracker tracker;
+    tracker.OnHudState(110, true);
+    const AdaptiveFlashlight::AimHit wall{{12, 0, 28}, 12};
+    Sample                           lights[] = {
+        {{12, 2, 28}, 110.2f, 80, 0, 0xffffff},
+        {{12, 30, 28}, 110.3f, 80, 0, 0xffffff},
+    };
+
+    assert(tracker.Update(110, lights, eye, forward, wall));
+    assert(!tracker.ShouldSuppress(lights[0], 110));
+
+    lights[0].die   = 110.31f;
+    lights[1].die   = 110.34f;
+    const auto beam = tracker.Update(110.1, lights, eye, forward, wall);
+    assert(beam && !beam->reach && beam->strength == 1);
+    assert(tracker.ShouldSuppress(lights[0], 110.1));
+    assert(!tracker.ShouldSuppress(lights[1], 110.1));
+
+    Tracker noContact;
+    noContact.OnHudState(110, true);
+    assert(noContact.Update(110, lights, eye, forward));
+    lights[0].die = 110.4f;
+    assert(noContact.Update(110.15, lights, eye, forward));
+    assert(!noContact.ShouldSuppress(lights[0], 110.15));
+}
+
+static void TestPlayerOriginAtEarlierAim()
+{
+    Tracker tracker;
+    tracker.OnHudState(120, true);
+    const AdaptiveFlashlight::AimHit player{{184, 0, 28}, 184, std::array<float, 3>{200, 12, -6}};
+    Sample                           light = {{200, 12, -6}, 120.2f, 80, 0, 0xa8e0ff};
+    assert(tracker.Update(120, {&light, 1}, eye, forward, player));
+
+    // The server emits at the player's origin, off the aiming ray, and its
+    // second update arrives after the local camera has turned.
+    light.die       = 120.36f;
+    const auto beam = tracker.Update(120.16, {&light, 1}, eye, turned);
+    assert(beam && beam->rgb == light.rgb && !beam->reach);
+    assert(tracker.ShouldSuppress(light, 120.16));
+}
+
 int main()
 {
     TestImpulseAndRepeatedRefreshes();
@@ -275,4 +319,6 @@ int main()
     TestLateOverlapDoesNotRenewBeam();
     TestHudStateWithoutPointLights();
     TestAnonymousStreamResumesOnMatchingRefreshes();
+    TestCloseWallImpactPreservesOtherLights();
+    TestPlayerOriginAtEarlierAim();
 }
