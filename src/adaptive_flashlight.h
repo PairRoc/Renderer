@@ -104,7 +104,7 @@ public:
             {
                 m_Confirmed = true;
                 for (auto& recent : m_Recent)
-                    recent.replaced = recent.sample.die > now;
+                    recent.replaced = recent.sample.rgb != 0;
             }
             Remember(sample);
         }
@@ -124,7 +124,8 @@ public:
 
     bool ShouldSuppress(const Sample& sample, double now) const
     {
-        if (!sample.rgb || sample.die <= now)
+        // Match the engine light pass, which includes the expiry tick.
+        if (!sample.rgb || sample.die < static_cast<float>(now))
             return false;
         for (const auto& recent : m_Recent)
         {

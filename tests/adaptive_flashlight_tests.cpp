@@ -143,6 +143,7 @@ static void TestOverlappingSamplesDuringTurn()
     lights[0] = {};
     assert(!tracker.Select(30.21, lights, eye, turned));
     assert(tracker.ShouldSuppress(lights[2], 30.21));
+    assert(tracker.ShouldSuppress(lights[2], lights[2].die));
     assert(!tracker.ShouldSuppress(lights[2], 30.26));
 }
 
