@@ -95,7 +95,7 @@ SSAO （屏幕空间环境光遮蔽）是一种在后处理阶段为场景添加
 
 `r_flashlight_enable` 用于启用基于探照灯的手电。 (只在延迟着色渲染管线下可用)
 
-`r_flashlight_auto 1`（默认）在 CS 系列多人游戏的本地第一人称视角自动识别部分 AMXX 自定义手电。原版手电优先。若服务器只发匿名动态光，Renderer 会结合 `impulse 100` 或 HUD 的手电开启消息，用当前和最近的瞄准方向识别持续刷新的短寿命光点。确认后，聚光灯使用原颜色并逐帧跟随本地视角。短暂缺少刷新时光束会继续显示，持续断流时淡出，收到 HUD 关灯消息时立即熄灭。缺少开关信号或光点特征时保留点光源。`r_flashlight_auto 0` 可关闭这项兼容功能。聚光手电需要 `r_deferred_lighting 1`、`r_gamma_blend 0` 和 `r_flashlight_enable 1`。
+`r_flashlight_auto 1`（默认）在 CS 系列多人游戏的本地第一人称视角自动识别部分 AMXX 自定义手电。原版手电优先。HUD 手电开启消息可直接点亮聚光灯，收到关灯消息时立即熄灭。HUD 路径使用 `r_flashlight_distance`，确认属于手电的光点可提供颜色。仅发匿名动态光的服务器通过 `impulse 100` 和连续点光识别手电，停更时淡出，十秒内收到连续匹配的新光点可自动恢复。证据不足的点光按原样渲染。`r_flashlight_auto 0` 关闭兼容功能。聚光手电需要 `r_deferred_lighting 1`、`r_gamma_blend 0` 和 `r_flashlight_enable 1`。
 
 `r_flashlight_cone` 控制手电筒圆锥光束的圆锥夹角cosine值，越接近1则夹角越小，越接近0则夹角越大
 

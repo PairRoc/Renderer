@@ -1987,14 +1987,15 @@ void R_ProcessEngineDynamicLights()
 static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS>& samples)
 {
     const auto localPlayer = gEngfuncs.GetLocalPlayer();
-    if (!s_AdaptiveFlashlightEnabled || s_AdaptiveFlashlightEnabled->value < 1 ||
-        !R_FlashlightSpotlightsEnabled() || !localPlayer || r_params.maxclients <= 1 || r_params.health <= 0 ||
-        r_params.spectator || r_params.intermission || r_params.demoplayback ||
-        *cl_viewentity != localPlayer->index || !R_IsRenderingFirstPersonView())
+    if (!localPlayer || r_params.maxclients <= 1 || r_params.health <= 0 ||
+        r_params.spectator || r_params.intermission || r_params.demoplayback)
     {
         R_ResetAdaptiveFlashlight();
         return false;
     }
+    if (!s_AdaptiveFlashlightEnabled || s_AdaptiveFlashlightEnabled->value < 1 ||
+        !R_FlashlightSpotlightsEnabled() || *cl_viewentity != localPlayer->index || !R_IsRenderingFirstPersonView())
+        return false;
 
     for (size_t i = 0; i < g_EngineDynamicLights.size() && i < samples.size(); ++i)
     {
@@ -2027,8 +2028,9 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
         s_AdaptiveFlashlight = std::make_shared<CDynamicLight>();
 
     // Draw at the current camera even while the next light sample is in flight.
-    const float   distance = min(beam->reach, r_flashlight_distance->GetValue());
-    const color24 color    = {static_cast<unsigned char>(beam->rgb >> 16), static_cast<unsigned char>(beam->rgb >> 8), static_cast<unsigned char>(beam->rgb)};
+    const float   configuredDistance = r_flashlight_distance->GetValue();
+    const float   distance           = min(beam->reach.value_or(configuredDistance), configuredDistance);
+    const color24 color              = {static_cast<unsigned char>(beam->rgb >> 16), static_cast<unsigned char>(beam->rgb >> 8), static_cast<unsigned char>(beam->rgb)};
     if (R_SetupFlashlight(*s_AdaptiveFlashlight, color, localPlayer, distance, beam->strength))
         R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
     return true;

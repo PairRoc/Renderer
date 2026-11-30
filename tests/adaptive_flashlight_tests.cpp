@@ -55,7 +55,8 @@ static void TestHudAndClientTimeReset()
     Tracker tracker;
     Sample  light = {{200, 0, 28}, 25.2f, 100, 30, 0xa8e0ff};
     tracker.OnHudState(25, true);
-    assert(!tracker.Update(25, {&light, 1}, eye, forward));
+    assert(tracker.Update(25, {&light, 1}, eye, forward));
+    assert(!tracker.ShouldSuppress(light, 25));
 
     light.die = 25.3f;
     assert(tracker.Update(25.1, {&light, 1}, eye, forward));
@@ -75,7 +76,7 @@ static void TestHudAndClientTimeReset()
 static void TestRejectedLights()
 {
     Tracker tracker;
-    tracker.OnHudState(50, true);
+    tracker.OnImpulse(50);
 
     Sample lights[] = {
         {{-250, 0, 28}, 50.2f, 80, 0, 0xffffff},
@@ -117,7 +118,8 @@ static void TestOverlappingSamplesDuringTurn(float decay)
         {},
     };
     tracker.OnHudState(30, true);
-    assert(!tracker.Update(30, lights, eye, forward));
+    assert(tracker.Update(30, lights, eye, forward));
+    assert(!tracker.ShouldSuppress(lights[0], 30));
 
     // Two refreshes arrive between rendered frames. An older spot lies just
     // outside the current aim tolerance but close to the tracked endpoint.
@@ -126,7 +128,7 @@ static void TestOverlappingSamplesDuringTurn(float decay)
     lights[3]        = {{258, 96, 28}, 30.25f, 80 - 0.05f * decay, decay, 0xd8c080};
     lights[4]        = {{258, 37, 28}, 30.25f, 120, decay, 0xd8c080};
     const auto match = tracker.Update(30.1, lights, eye, forward);
-    assert(match && match->reach == 339);
+    assert(match && !match->reach && match->rgb == lights[1].rgb);
     assert(tracker.ShouldSuppress(lights[2], 30.1));
     assert(!tracker.ShouldSuppress(lights[3], 30.1));
     assert(!tracker.ShouldSuppress(lights[4], 30.1));
@@ -150,8 +152,10 @@ static void TestOverlappingSamplesDuringTurn(float decay)
 static void TestFlashlightSurvivesMissingRefresh()
 {
     Tracker tracker;
-    tracker.OnHudState(60, true);
-    Sample light = {{400, 0, 28}, 60.05f, 80, 0, 0xffffff};
+    tracker.OnImpulse(59.9);
+    Sample light = {{400, 0, 28}, 59.95f, 80, 0, 0xffffff};
+    assert(!tracker.Update(59.9, {&light, 1}, eye, forward));
+    light.die = 60.05f;
     assert(!tracker.Update(60, {&light, 1}, eye, forward));
     light.die = 60.15f;
     assert(tracker.Update(60.1, {&light, 1}, eye, forward));
@@ -178,8 +182,10 @@ static void TestFlashlightSurvivesMissingRefresh()
 static void TestLateOverlapDoesNotRenewBeam()
 {
     Tracker tracker;
-    tracker.OnHudState(70, true);
-    Sample light = {{400, 0, 28}, 70.1f, 80, 0, 0xffffff};
+    tracker.OnImpulse(69.9);
+    Sample light = {{400, 0, 28}, 70.0f, 80, 0, 0xffffff};
+    assert(!tracker.Update(69.9, {&light, 1}, eye, forward));
+    light.die = 70.1f;
     assert(!tracker.Update(70, {&light, 1}, eye, forward));
     light.die = 70.3f;
     assert(tracker.Update(70.1, {&light, 1}, eye, forward));
@@ -188,6 +194,74 @@ static void TestLateOverlapDoesNotRenewBeam()
     assert(tracker.Update(70.25, {&light, 1}, eye, turned));
     assert(tracker.ShouldSuppress(light, 70.25));
     assert(!tracker.Update(70.41, {}, eye, turned));
+}
+
+static void TestHudStateWithoutPointLights()
+{
+    Tracker tracker;
+    tracker.OnHudState(80, true);
+    const auto initial = tracker.Update(80, {}, eye, forward);
+    assert(initial && initial->rgb == 0xffffff && !initial->reach && initial->strength == 1);
+
+    Sample light = {{400, 0, 28}, 80.2f, 80, 0, 0xa8e0ff};
+    assert(tracker.Update(80.03, {&light, 1}, eye, forward));
+    assert(!tracker.ShouldSuppress(light, 80.03));
+    light.die = 80.3f;
+    assert(tracker.Update(80.1, {&light, 1}, eye, forward));
+    assert(tracker.ShouldSuppress(light, 80.1));
+
+    const auto openSpace = tracker.Update(85, {}, eye, turned);
+    assert(openSpace && openSpace->rgb == light.rgb && !openSpace->reach && openSpace->strength == 1);
+
+    tracker.OnHudState(85.1, false);
+    assert(!tracker.Update(85.1, {}, eye, forward));
+
+    tracker.OnImpulse(85.2);
+    for (int i = 0; i < 3; ++i)
+    {
+        const double now = 85.3 + i * 0.1;
+        light.die        = static_cast<float>(now + 0.15);
+        assert(!tracker.Update(now, {&light, 1}, eye, forward));
+        assert(!tracker.ShouldSuppress(light, now));
+    }
+}
+
+static void TestAnonymousStreamResumesOnMatchingRefreshes()
+{
+    Tracker tracker;
+    tracker.OnImpulse(90);
+    Sample light = {{256, 0, 28}, 90.2f, 80, 0, 0xa8e0ff};
+    assert(!tracker.Update(90, {&light, 1}, eye, forward));
+    light.die = 90.3f;
+    assert(!tracker.Update(90.1, {&light, 1}, eye, forward));
+    light.die = 90.4f;
+    assert(tracker.Update(90.2, {&light, 1}, eye, forward));
+
+    assert(!tracker.Update(93, {}, eye, turned));
+    Sample unrelated = light;
+    unrelated.rgb    = 0xff6622;
+    for (int i = 0; i < 3; ++i)
+    {
+        const double now = 93.1 + i * 0.1;
+        unrelated.die    = static_cast<float>(now + 0.15);
+        assert(!tracker.Update(now, {&unrelated, 1}, eye, forward));
+        assert(!tracker.ShouldSuppress(unrelated, now));
+    }
+    light.die = 93.6f;
+    assert(!tracker.Update(93.4, {&light, 1}, eye, forward));
+    light.die = 93.7f;
+    assert(!tracker.Update(93.5, {&light, 1}, eye, forward));
+    light.die = 93.8f;
+    assert(tracker.Update(93.6, {&light, 1}, eye, forward));
+    assert(tracker.ShouldSuppress(light, 93.6));
+
+    assert(!tracker.Update(104, {}, eye, turned));
+    for (int i = 0; i < 3; ++i)
+    {
+        const double now = 104.1 + i * 0.1;
+        light.die        = static_cast<float>(now + 0.15);
+        assert(!tracker.Update(now, {&light, 1}, eye, forward));
+    }
 }
 
 int main()
@@ -199,4 +273,6 @@ int main()
     TestOverlappingSamplesDuringTurn(100);
     TestFlashlightSurvivesMissingRefresh();
     TestLateOverlapDoesNotRenewBeam();
+    TestHudStateWithoutPointLights();
+    TestAnonymousStreamResumesOnMatchingRefreshes();
 }

@@ -21,9 +21,9 @@ struct Sample
 
 struct Beam
 {
-    std::uint32_t rgb;
-    float         reach;
-    float         strength;
+    std::uint32_t        rgb;
+    std::optional<float> reach;
+    float                strength;
 };
 
 class Tracker
@@ -32,19 +32,29 @@ public:
     void OnImpulse(double now)
     {
         UpdateTime(now);
-        m_ImpulseUntil = now + 1.5;
+        if (!m_HudState)
+        {
+            m_Resume.reset();
+            m_ImpulseUntil = now + 1.5;
+        }
     }
 
     void OnHudState(double now, bool on)
     {
         UpdateTime(now);
-        if (!on)
+        if (on)
         {
-            if (m_HudOn || m_Confirmed)
-                m_ImpulseUntil = -1;
+            if (!m_HudState.value_or(false))
+                m_HudColor = m_Confirmed ? m_LastSample.rgb : 0xffffff;
+            m_HudState = true;
+            m_Resume.reset();
+            m_ImpulseUntil = -1;
+        }
+        else if (m_HudState)
+        {
+            m_HudState = false;
             ClearSamples();
         }
-        m_HudOn = on;
     }
 
     void ClearSamples()
@@ -65,6 +75,10 @@ public:
     std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward)
     {
         UpdateTime(now);
+        const bool hudOn = m_HudState.value_or(false);
+        if (m_HudState && !hudOn)
+            return std::nullopt;
+
         RecordAim(now, eye, forward);
 
         const double sinceRefresh = now - m_LastRefresh;
@@ -72,7 +86,9 @@ public:
         if (m_Refreshes && sinceRefresh >= timeout)
             ClearSamples();
 
-        if (!m_HudOn && !m_Confirmed && now > m_ImpulseUntil)
+        const bool recentImpulse = now <= m_ImpulseUntil;
+        const bool canResume     = m_Resume && now <= m_Resume->until;
+        if (!hudOn && !m_Confirmed && !recentImpulse && !canResume)
         {
             if (m_Refreshes)
                 ClearSamples();
@@ -88,8 +104,13 @@ public:
                 // Re-rendering the same slot or finding a previously hidden
                 // duplicate cannot renew the beam.
                 if (!IsLiveCandidate(sample, now) || sample.die <= m_LastSample.die ||
-                    (m_Refreshes && (sample.rgb != m_LastSample.rgb || sample.decay != m_LastSample.decay)) ||
+                    (m_Refreshes && !SameStyle(sample, m_LastSample)) ||
                     (selected && sample.die <= selected->die) || ShouldSuppress(sample, now))
+                    continue;
+                // After a gap, require a new sequence of the previously
+                // confirmed anonymous style before showing the beam again.
+                if (!hudOn && !m_Confirmed && !recentImpulse && canResume &&
+                    (sample.die <= m_Resume->sample.die || !SameStyle(sample, m_Resume->sample)))
                     continue;
 
                 const float alignedReach = MatchAim(sample, now, eye, forward);
@@ -104,12 +125,9 @@ public:
         if (selected)
             Observe(now, *selected, reach, samples);
 
-        if (!m_Confirmed)
-            return std::nullopt;
-
         // An older overlapping sample can become visible in a later frame.
         // Remember it without extending the time the beam stays on.
-        if (!selected)
+        if (m_Confirmed && !selected)
         {
             for (const auto& sample : samples)
             {
@@ -117,6 +135,11 @@ public:
                     Remember(sample);
             }
         }
+
+        if (hudOn)
+            return Beam{m_HudColor, std::nullopt, 1};
+        if (!m_Confirmed)
+            return std::nullopt;
 
         const auto fade = std::clamp((now - m_LastRefresh - HoldTime()) / FadeTime, 0.0, 1.0);
         return Beam{m_LastSample.rgb, m_Reach, static_cast<float>(1.0 - fade)};
@@ -194,9 +217,12 @@ private:
         if (reach > m_Reach)
             m_Reach = reach;
 
-        if (!m_Confirmed && ++m_Refreshes >= (m_HudOn ? 2 : 3))
+        const bool hudOn = m_HudState.value_or(false);
+        if (!m_Confirmed && ++m_Refreshes >= (hudOn ? 2 : 3))
         {
             m_Confirmed = true;
+            if (hudOn)
+                m_HudColor = sample.rgb;
             for (auto& recent : m_Recent)
                 recent.replaced = recent.sample.rgb != 0;
         }
@@ -204,6 +230,8 @@ private:
 
         if (m_Confirmed)
         {
+            if (!hudOn)
+                m_Resume = Resume{sample, now + 10};
             // A server can deliver overlapping refreshes between frames.
             for (const auto& other : samples)
             {
@@ -217,6 +245,12 @@ private:
     {
         Sample sample{};
         bool   replaced{};
+    };
+
+    struct Resume
+    {
+        Sample sample;
+        double until;
     };
 
     void Remember(const Sample& sample)
@@ -242,9 +276,14 @@ private:
         m_LastTime = now;
     }
 
+    static bool SameStyle(const Sample& sample, const Sample& observed)
+    {
+        return sample.rgb == observed.rgb && sample.decay == observed.decay;
+    }
+
     static bool SameSample(const Sample& sample, const Sample& observed)
     {
-        return sample.radius > 0 && sample.die == observed.die && sample.rgb == observed.rgb && sample.decay == observed.decay &&
+        return sample.radius > 0 && sample.die == observed.die && SameStyle(sample, observed) &&
             sample.origin == observed.origin && (sample.radius == observed.radius || (sample.decay > 0 && sample.radius < observed.radius));
     }
 
@@ -301,7 +340,11 @@ private:
     double                      m_LastTime{};
     double                      m_LastRefresh{};
     int                         m_Refreshes{};
-    bool                        m_HudOn{};
-    bool                        m_Confirmed{};
+    std::optional<Resume>       m_Resume{};
+    // Some plugins send only a HUD off value to suppress the stock effect.
+    // An affirmative message establishes that this server reports the state.
+    std::optional<bool> m_HudState{};
+    std::uint32_t       m_HudColor = 0xffffff;
+    bool                m_Confirmed{};
 };
 } // namespace AdaptiveFlashlight
