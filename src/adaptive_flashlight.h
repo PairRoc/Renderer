@@ -107,6 +107,17 @@ public:
         if (!m_Confirmed)
             return std::nullopt;
 
+        // An older overlapping sample can become visible in a later frame.
+        // Remember it without extending the time the beam stays on.
+        if (!selected)
+        {
+            for (const auto& sample : samples)
+            {
+                if (sample.die <= m_LastSample.die && IsLiveCandidate(sample, now) && Overlaps(sample, m_LastSample))
+                    Remember(sample);
+            }
+        }
+
         const auto fade = std::clamp((now - m_LastRefresh - HoldTime()) / FadeTime, 0.0, 1.0);
         return Beam{m_LastSample.rgb, m_Reach, static_cast<float>(1.0 - fade)};
     }

@@ -166,13 +166,28 @@ static void TestFlashlightSurvivesMissingRefresh()
 
     // A same-colored point along a much older view cannot renew the beam.
     light.die       = 60.5f;
-    const auto full = tracker.Update(60.44, {&light, 1}, eye, turned);
+    const auto full = tracker.Update(60.465, {&light, 1}, eye, turned);
     assert(full && full->strength == 1);
-    assert(!tracker.ShouldSuppress(light, 60.44));
+    assert(!tracker.ShouldSuppress(light, 60.465));
 
     const auto fading = tracker.Update(60.51, {}, eye, turned);
     assert(fading && fading->strength > 0 && fading->strength < 1);
     assert(!tracker.Update(60.60, {}, eye, turned));
+}
+
+static void TestLateOverlapDoesNotRenewBeam()
+{
+    Tracker tracker;
+    tracker.OnHudState(70, true);
+    Sample light = {{400, 0, 28}, 70.1f, 80, 0, 0xffffff};
+    assert(!tracker.Update(70, {&light, 1}, eye, forward));
+    light.die = 70.3f;
+    assert(tracker.Update(70.1, {&light, 1}, eye, forward));
+
+    light = {{400, 30, 28}, 70.29f, 80, 0, 0xffffff};
+    assert(tracker.Update(70.25, {&light, 1}, eye, turned));
+    assert(tracker.ShouldSuppress(light, 70.25));
+    assert(!tracker.Update(70.41, {}, eye, turned));
 }
 
 int main()
@@ -183,4 +198,5 @@ int main()
     TestOverlappingSamplesDuringTurn(0);
     TestOverlappingSamplesDuringTurn(100);
     TestFlashlightSurvivesMissingRefresh();
+    TestLateOverlapDoesNotRenewBeam();
 }
