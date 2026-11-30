@@ -78,7 +78,7 @@ public:
         m_Refreshes         = 0;
         for (auto& recent : m_Recent)
         {
-            if (!recent.replaced)
+            if (recent.state == SampleState::Pending)
                 recent = {};
         }
     }
@@ -90,6 +90,11 @@ public:
         return m_Confirmed || now <= m_ImpulseUntil || (m_Resume && now <= m_Resume->until);
     }
 
+    bool NeedsFullAimTrace(double now, std::span<const Sample> samples) const
+    {
+        return !m_Profile || CountProfileCandidates(now, samples).multiple;
+    }
+
     std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward, const std::optional<AimHit>& hit = {})
     {
         UpdateTime(now);
@@ -99,6 +104,12 @@ public:
 
         const Aim currentAim{now, {eye[0], eye[1], eye[2]}, {forward[0], forward[1], forward[2]}, hit};
         RecordAim(currentAim);
+
+        if (hudOn && m_Profile)
+        {
+            FilterLearnedSamples(now, samples, currentAim);
+            return Beam{m_Profile->rgb, std::nullopt, 1};
+        }
 
         const double sinceRefresh = now - m_LastRefresh;
         const double timeout      = m_Confirmed ? HoldTime() + FadeTime : 0.35;
@@ -151,7 +162,7 @@ public:
             for (const auto& sample : samples)
             {
                 if (sample.die <= m_LastSample.die && IsLiveCandidate(sample, now) && Overlaps(sample, m_LastSample, m_LastMatchedImpact))
-                    Remember(sample);
+                    Remember(sample, SampleState::Filtered);
             }
         }
 
@@ -171,7 +182,7 @@ public:
             return false;
         for (const auto& recent : m_Recent)
         {
-            if (recent.replaced && SameSample(sample, recent.sample))
+            if (recent.state == SampleState::Filtered && SameSample(sample, recent.sample))
                 return true;
         }
         return false;
@@ -188,8 +199,29 @@ private:
 
     struct AimMatch
     {
-        float reach{};
-        bool  matchedImpact{};
+        float  reach{};
+        bool   matchedImpact{};
+        double time{};
+    };
+
+    enum class SampleState
+    {
+        Pending,
+        Filtered,
+        Kept,
+    };
+
+    struct Profile
+    {
+        std::uint32_t rgb;
+        float         decay;
+        double        radiusAtExpiry;
+    };
+
+    struct ProfileCandidates
+    {
+        const Sample* first{};
+        bool          multiple{};
     };
 
     static constexpr double FadeTime = 0.1;
@@ -197,6 +229,81 @@ private:
     double HoldTime() const
     {
         return std::clamp(2 * m_Period + 2 * m_Jitter, 0.18, 0.45);
+    }
+
+    static Profile MakeProfile(const Sample& sample, double now)
+    {
+        // At sampling time a decaying light may already have lost radius.
+        // Project to its expiry so the comparison is independent of its age.
+        return {sample.rgb, sample.decay, sample.radius - sample.decay * (sample.die - now)};
+    }
+
+    static bool MatchesProfile(const Profile& profile, const Sample& sample, double now)
+    {
+        if (sample.rgb != profile.rgb || sample.decay != profile.decay)
+            return false;
+        const double tolerance = sample.decay > 0 ? 1 + sample.decay * 0.02 : 0;
+        return std::abs(MakeProfile(sample, now).radiusAtExpiry - profile.radiusAtExpiry) <= tolerance;
+    }
+
+    bool IsProfileCandidate(const Sample& sample, double now) const
+    {
+        return IsLiveCandidate(sample, now) && MatchesProfile(*m_Profile, sample, now) && !ShouldSuppress(sample, now);
+    }
+
+    ProfileCandidates CountProfileCandidates(double now, std::span<const Sample> samples) const
+    {
+        ProfileCandidates candidates{};
+        for (const auto& sample : samples)
+        {
+            if (!IsProfileCandidate(sample, now))
+                continue;
+            if (candidates.first)
+            {
+                candidates.multiple = true;
+                break;
+            }
+            candidates.first = &sample;
+        }
+        return candidates;
+    }
+
+    void FilterLearnedSamples(double now, std::span<const Sample> samples, const Aim& aim)
+    {
+        const auto candidates = CountProfileCandidates(now, samples);
+        if (!candidates.multiple)
+        {
+            if (candidates.first)
+                Remember(*candidates.first, SampleState::Filtered);
+            return;
+        }
+
+        const Sample* selected  = nullptr;
+        double        lastMatch = -1;
+        for (const auto& sample : samples)
+        {
+            if (!IsProfileCandidate(sample, now))
+                continue;
+            const auto match = MatchAim(sample, aim);
+            if (match.reach <= 0)
+                continue;
+            if (match.time > lastMatch)
+            {
+                selected  = &sample;
+                lastMatch = match.time;
+            }
+            else if (match.time == lastMatch)
+                selected = nullptr;
+        }
+
+        // Keep ambiguous samples visible for their lifetime. Once the chosen
+        // light disappears, its competitors must not be mistaken for a new
+        // unique match.
+        for (const auto& sample : samples)
+        {
+            if (IsProfileCandidate(sample, now))
+                Remember(sample, &sample == selected ? SampleState::Filtered : SampleState::Kept);
+        }
     }
 
     void RecordAim(const Aim& aim)
@@ -229,6 +336,7 @@ private:
     void Observe(double now, const Sample& sample, AimMatch match, std::span<const Sample> samples)
     {
         const auto previous              = m_LastSample;
+        const auto previousTime          = m_LastRefresh;
         const bool previousMatchedImpact = m_LastMatchedImpact;
         if (m_Refreshes)
         {
@@ -252,9 +360,22 @@ private:
             if (hudOn)
                 m_HudColor = sample.rgb;
             for (auto& recent : m_Recent)
-                recent.replaced = recent.sample.rgb != 0;
+            {
+                if (recent.sample.rgb && recent.state == SampleState::Pending)
+                    recent.state = SampleState::Filtered;
+            }
         }
-        Remember(sample);
+        Remember(sample, m_Confirmed ? SampleState::Filtered : SampleState::Pending);
+
+        if (hudOn && m_Confirmed && previous.rgb)
+        {
+            const auto profile = MakeProfile(previous, previousTime);
+            if (MatchesProfile(profile, sample, now))
+            {
+                m_Profile = profile;
+                return;
+            }
+        }
 
         if (m_Confirmed)
         {
@@ -265,15 +386,15 @@ private:
             {
                 if (IsLiveCandidate(other, now) &&
                     (Overlaps(other, sample, match.matchedImpact) || Overlaps(other, previous, previousMatchedImpact)))
-                    Remember(other);
+                    Remember(other, SampleState::Filtered);
             }
         }
     }
 
     struct Observation
     {
-        Sample sample{};
-        bool   replaced{};
+        Sample      sample{};
+        SampleState state{};
     };
 
     struct Resume
@@ -282,20 +403,21 @@ private:
         double until;
     };
 
-    void Remember(const Sample& sample)
+    void Remember(const Sample& sample, SampleState state)
     {
         auto* oldest = &m_Recent.front();
         for (auto& recent : m_Recent)
         {
             if (SameSample(sample, recent.sample))
             {
-                recent.replaced |= m_Confirmed;
+                if (recent.state == SampleState::Pending)
+                    recent.state = state;
                 return;
             }
             if (recent.sample.die < oldest->sample.die)
                 oldest = &recent;
         }
-        *oldest = {sample, m_Confirmed};
+        *oldest = {sample, state};
     }
 
     void UpdateTime(double now)
@@ -360,7 +482,7 @@ private:
             const auto& hit = *aim.hit;
             if ((hit.playerOrigin && DistanceSquared(sample.origin, *hit.playerOrigin) <= 20 * 20) ||
                 (hit.distance <= CloseImpactDistance && DistanceSquared(sample.origin, hit.position) <= 16 * 16))
-                return {(std::max)(0.0f, depth) + sample.radius, true};
+                return {(std::max)(0.0f, depth) + sample.radius, true, aim.time};
         }
         if (depth < 32)
             return {};
@@ -371,7 +493,7 @@ private:
         if (!(lateralSquared <= tolerance * tolerance))
             return {};
 
-        return {depth + sample.radius, false};
+        return {depth + sample.radius, false, aim.time};
     }
 
     // Match values instead of slot indices so a reused slot cannot suppress a
@@ -389,6 +511,7 @@ private:
     double                      m_LastRefresh{};
     int                         m_Refreshes{};
     std::optional<Resume>       m_Resume{};
+    std::optional<Profile>      m_Profile{};
     // Some plugins send only a HUD off value to suppress the stock effect.
     // An affirmative message establishes that this server reports the state.
     std::optional<bool> m_HudState{};

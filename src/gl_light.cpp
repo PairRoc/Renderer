@@ -2054,10 +2054,17 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
     vec3_t eye, forward, right, up;
     VectorAdd(r_params.simorg, r_params.viewheight, eye);
     AngleVectors(r_params.cl_viewangles, forward, right, up);
-    const double now                = *cl_time;
-    const float  configuredDistance = r_flashlight_distance->GetValue();
-    const auto   hit                = s_AdaptiveFlashlightTracker.ShouldTrack(now) ? R_TraceAdaptiveFlashlightAim(eye, forward, configuredDistance, localPlayer->index) : std::nullopt;
-    const auto   beam               = s_AdaptiveFlashlightTracker.Update(now, samples, eye, forward, hit);
+    const double                              now                = *cl_time;
+    const float                               configuredDistance = r_flashlight_distance->GetValue();
+    std::optional<AdaptiveFlashlight::AimHit> hit;
+    if (s_AdaptiveFlashlightTracker.ShouldTrack(now))
+    {
+        // A short ray is still needed for placement near an obstruction. Only
+        // extend it to find a distant impact when aim is used for attribution.
+        const float traceDistance = s_AdaptiveFlashlightTracker.NeedsFullAimTrace(now, samples) ? configuredDistance : AdaptiveFlashlight::CloseImpactDistance;
+        hit                       = R_TraceAdaptiveFlashlightAim(eye, forward, traceDistance, localPlayer->index);
+    }
+    const auto beam = s_AdaptiveFlashlightTracker.Update(now, samples, eye, forward, hit);
     if (nativeFlashlight || !beam)
         return true;
 

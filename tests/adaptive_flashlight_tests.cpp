@@ -111,7 +111,7 @@ static void TestOverlappingSamplesDuringTurn(float decay)
 {
     Tracker tracker;
     Sample  lights[] = {
-        {{256, 0, 28}, 30.2f, 80, decay, 0xd8c080},
+        {{256, 0, 28}, 30.2f, 90, decay, 0xd8c080},
         {},
         {},
         {},
@@ -133,7 +133,7 @@ static void TestOverlappingSamplesDuringTurn(float decay)
     assert(!tracker.ShouldSuppress(lights[3], 30.1));
     assert(!tracker.ShouldSuppress(lights[4], 30.1));
 
-    lights[0]        = {{0, 256, 28}, 30.4f, 80, decay, 0xd8c080};
+    lights[0]        = {{0, 256, 28}, 30.4f, 100, decay, 0xd8c080};
     lights[4]        = {{258, -34, 28}, 30.32f, 80 + 0.02f * decay, decay, 0xd8c080};
     const auto moved = tracker.Update(30.2, lights, eye, turned);
     assert(moved && moved->strength == 1);
@@ -308,6 +308,78 @@ static void TestPlayerOriginAtEarlierAim()
     assert(tracker.ShouldSuppress(light, 120.16));
 }
 
+static void TestLearnedProfileUsesAimOnlyForCompetingLights()
+{
+    Tracker tracker;
+    tracker.OnHudState(130, true);
+    Sample learning = {{260, 0, 28}, 130.20f, 80, 0, 0xa8e0ff};
+    assert(tracker.Update(130, {&learning, 1}, eye, forward));
+    assert(tracker.NeedsFullAimTrace(130, {&learning, 1}));
+    learning.die = 130.30f;
+    assert(tracker.Update(130.1, {&learning, 1}, eye, forward));
+
+    // The only matching sample can be beside or behind the current aim.
+    Sample close[] = {
+        {{0, 0, 0}, 130.40f, 80, 0, learning.rgb},
+        {{260, 0, 28}, 130.42f, 120, 0, learning.rgb},
+    };
+    assert(!tracker.NeedsFullAimTrace(130.2, close));
+    assert(tracker.Update(130.2, close, eye, turned));
+    assert(tracker.ShouldSuppress(close[0], 130.2));
+    assert(!tracker.ShouldSuppress(close[1], 130.2));
+
+    Sample competing[] = {
+        {{300, 0, 28}, 130.50f, 80, 0, learning.rgb},
+        {{-280, 0, 28}, 130.53f, 80, 0, learning.rgb},
+    };
+    assert(tracker.NeedsFullAimTrace(130.3, competing));
+    assert(tracker.Update(130.3, competing, eye, forward));
+    assert(tracker.ShouldSuppress(competing[0], 130.3));
+    assert(!tracker.ShouldSuppress(competing[1], 130.3));
+
+    // A competing light stays visible when the selected light is gone.
+    assert(tracker.Update(130.51, {&competing[1], 1}, eye, forward));
+    assert(!tracker.ShouldSuppress(competing[1], 130.51));
+
+    // Even a current ray can be ambiguous when it passes through both lights.
+    competing[0] = {{300, 0, 28}, 130.77f, 80, 0, learning.rgb};
+    competing[1] = {{560, 0, 28}, 130.79f, 80, 0, learning.rgb};
+    assert(tracker.Update(130.6, competing, eye, forward));
+    assert(!tracker.ShouldSuppress(competing[0], 130.6));
+    assert(!tracker.ShouldSuppress(competing[1], 130.6));
+
+    tracker.OnHudState(130.8, false);
+    close[0].die = 131.0f;
+    assert(!tracker.Update(130.85, {close, 1}, eye, turned));
+    assert(!tracker.ShouldSuppress(close[0], 130.85));
+    tracker.OnHudState(130.9, true);
+    assert(tracker.Update(130.9, {close, 1}, eye, turned));
+    assert(tracker.ShouldSuppress(close[0], 130.9));
+
+    // A client-time rewind clears the profile as well as the HUD state.
+    tracker.OnHudState(1, true);
+    close[0].die = 1.2f;
+    assert(tracker.NeedsFullAimTrace(1, {close, 1}));
+    assert(tracker.Update(1, {close, 1}, eye, turned));
+    assert(!tracker.ShouldSuppress(close[0], 1));
+}
+
+static void TestLearnedProfileCompensatesForDecay()
+{
+    Tracker tracker;
+    tracker.OnHudState(140, true);
+    Sample light = {{260, 0, 28}, 140.2f, 80, 100, 0xffffff};
+    assert(tracker.Update(140, {&light, 1}, eye, forward));
+    light.die    = 140.29f;
+    light.radius = 79;
+    assert(tracker.Update(140.1, {&light, 1}, eye, forward));
+
+    light = {{12, 0, 28}, 140.4f, 75, 100, 0xffffff};
+    assert(!tracker.NeedsFullAimTrace(140.25, {&light, 1}));
+    assert(tracker.Update(140.25, {&light, 1}, eye, turned));
+    assert(tracker.ShouldSuppress(light, 140.25));
+}
+
 int main()
 {
     TestImpulseAndRepeatedRefreshes();
@@ -321,4 +393,6 @@ int main()
     TestAnonymousStreamResumesOnMatchingRefreshes();
     TestCloseWallImpactPreservesOtherLights();
     TestPlayerOriginAtEarlierAim();
+    TestLearnedProfileUsesAimOnlyForCompetingLights();
+    TestLearnedProfileCompensatesForDecay();
 }
