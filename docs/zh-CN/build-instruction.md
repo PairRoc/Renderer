@@ -99,3 +99,5 @@ LiveBuild 和 Release 共用 `.github/actions/build-windows-x86/action.yml`，�
 同级目录克隆 MetaHook、VGUI2Extension 和 UtilThreadTask 的 `main` 分支，记录各自的提交 SHA，
 并显式传入 `METAHOOK_SOURCE_PATH`、`VGUI2EXTENSION_SOURCE_PATH` 和 `UTILTHREADTASK_SOURCE_PATH`。
 本地未指定源码路径时，MetaHook 取最新 `main`，其余依赖使用固定提交。
+
+推送 `main` 或 `build/*` 分支会运行 LiveBuild。也可以在 GitHub 的 **Actions → LiveBuild → Run workflow** 选择包含修改的分支。构建成功后，在该次运行的 **Artifacts** 下载 `Renderer-windows-x86.7z`。该包包含插件、依赖 DLL、着色器和 gamedata。按[安装说明](installation.md)把包内 `svencoop/` 的内容合并到 `cstrike/`。

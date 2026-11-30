@@ -2051,7 +2051,7 @@ void R_GameFrameStart()
 	Purpose: Called once per view, before rendering shadow pass and water pass.
 */
 
-void R_RenderViewStart()
+void R_RenderViewStart(bool checkAdaptiveFlashlight)
 {
     g_VisibleDynamicLights.clear();
 
@@ -2063,13 +2063,7 @@ void R_RenderViewStart()
         }
     }
 
-    for (const auto& dynamicLight : g_EngineDynamicLights)
-    {
-        if (dynamicLight)
-        {
-            R_AddVisibleDynamicLight(dynamicLight);
-        }
-    }
+    R_AddVisibleEngineDynamicLights(checkAdaptiveFlashlight);
 }
 
 /*
@@ -2246,7 +2240,7 @@ void GL_BeginRendering(int* x, int* y, int* width, int* height)
 		This will switch from final framebuffer (RGBA8) to back framebuffer (RGBAF16)
 */
 
-void R_PreRenderView()
+void R_PreRenderView(bool checkAdaptiveFlashlight)
 {
     //Reset statistics
 
@@ -2260,7 +2254,7 @@ void R_PreRenderView()
         cb->OnPreRenderView();
     }
 
-    R_RenderViewStart();
+    R_RenderViewStart(checkAdaptiveFlashlight);
 
     R_RenderShadowMap();
 
@@ -2554,7 +2548,9 @@ void R_RenderView_SvEngine(int viewIdx)
             Sys_Error("R_RenderView: NULL worldmodel");
         }
 
-        R_PreRenderView();
+        const bool checkAdaptiveFlashlight = g_bIsCounterStrike && !wasRenderingView &&
+            g_iEngineType != ENGINE_SVENGINE && viewIdx == 1 && !R_IsRenderingPortal();
+        R_PreRenderView(checkAdaptiveFlashlight);
 
         if (!(*r_refdef.onlyClientDraws))
         {

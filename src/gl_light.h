@@ -180,6 +180,10 @@ void R_IterateVisibleDynamicLights(
     void*                      context);
 
 void R_AddVisibleDynamicLight(const std::shared_ptr<CDynamicLight>& dynamicLight);
+void R_AddVisibleEngineDynamicLights(bool checkAdaptiveFlashlight);
+void R_AdaptiveFlashlightImpulse();
+void R_AdaptiveFlashlightHudState(bool on);
+void R_ResetAdaptiveFlashlight();
 
 typedef struct
 {

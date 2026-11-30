@@ -10,6 +10,7 @@ void HUD_Shutdown(void);
 int  HUD_Redraw(float time, int intermission);
 void HUD_Frame(double time);
 void HUD_CreateEntities(void);
+void CL_CreateMove(float frametime, struct usercmd_s* cmd, int active);
 void HUD_PlayerMoveInit(struct playermove_s* ppmove);
 void HUD_OnClientDisconnect(void);
 

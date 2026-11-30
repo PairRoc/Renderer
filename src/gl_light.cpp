@@ -1,4 +1,5 @@
 #include "gl_local.h"
+#include "adaptive_flashlight.h"
 #include "cubemap_shadow_gl.h"
 #include "pm_defs.h"
 #include <sstream>
@@ -17,6 +18,10 @@ MapConVar* r_flashlight_attachment   = nullptr;
 MapConVar* r_flashlight_distance     = nullptr;
 MapConVar* r_flashlight_min_distance = nullptr;
 MapConVar* r_flashlight_cone_degree  = nullptr;
+
+static cvar_t*                        s_AdaptiveFlashlightEnabled = nullptr;
+static AdaptiveFlashlight::Tracker    s_AdaptiveFlashlightTracker;
+static std::shared_ptr<CDynamicLight> s_AdaptiveFlashlight;
 
 MapConVar* r_dynlight_ambient     = nullptr;
 MapConVar* r_dynlight_diffuse     = nullptr;
@@ -424,6 +429,8 @@ void R_ShutdownLight(void)
     g_BSPDynamicLights.clear();
     g_EngineDynamicLights.clear();
     g_VisibleDynamicLights.clear();
+    s_AdaptiveFlashlight.reset();
+    R_ResetAdaptiveFlashlight();
 
     g_DFinalProgramTable.clear();
     g_DLightProgramTable.clear();
@@ -472,15 +479,16 @@ void R_InitLight(void)
     /*
 		Affects flashlight
 	*/
-    r_flashlight_enable       = R_RegisterMapCvar("r_flashlight_enable", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_ambient      = R_RegisterMapCvar("r_flashlight_ambient", "0.0", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_diffuse      = R_RegisterMapCvar("r_flashlight_diffuse", "0.5", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_specular     = R_RegisterMapCvar("r_flashlight_specular", "2", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_specularpow  = R_RegisterMapCvar("r_flashlight_specularpow", "10", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_attachment   = R_RegisterMapCvar("r_flashlight_attachment", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_distance     = R_RegisterMapCvar("r_flashlight_distance", "2000", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_min_distance = R_RegisterMapCvar("r_flashlight_min_distance", "10", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
-    r_flashlight_cone_degree  = R_RegisterMapCvar("r_flashlight_cone_degree", "50", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_enable         = R_RegisterMapCvar("r_flashlight_enable", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_ambient        = R_RegisterMapCvar("r_flashlight_ambient", "0.0", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_diffuse        = R_RegisterMapCvar("r_flashlight_diffuse", "0.5", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_specular       = R_RegisterMapCvar("r_flashlight_specular", "2", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_specularpow    = R_RegisterMapCvar("r_flashlight_specularpow", "10", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_attachment     = R_RegisterMapCvar("r_flashlight_attachment", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_distance       = R_RegisterMapCvar("r_flashlight_distance", "2000", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_min_distance   = R_RegisterMapCvar("r_flashlight_min_distance", "10", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_flashlight_cone_degree    = R_RegisterMapCvar("r_flashlight_cone_degree", "50", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    s_AdaptiveFlashlightEnabled = gEngfuncs.pfnRegisterVariable("r_flashlight_auto", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
 
     r_ssr                  = gEngfuncs.pfnRegisterVariable("r_ssr", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
     r_ssr_ray_step         = R_RegisterMapCvar("r_ssr_ray_step", "5.0", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
@@ -605,6 +613,9 @@ void R_InitLight(void)
 
 void R_LoadLightResources()
 {
+    R_ResetAdaptiveFlashlight();
+    s_AdaptiveFlashlight.reset();
+
     if (!r_flashlight_cone_texture_name.empty())
     {
         gl_loadtexture_result_t loadResult;
@@ -624,36 +635,40 @@ void R_LoadLightResources()
     }
 }
 
-cl_entity_t* R_GetDLightBindingEntity(dlight_t* dl)
+void R_ResetAdaptiveFlashlight()
 {
+    s_AdaptiveFlashlightTracker = {};
+}
+
+void R_AdaptiveFlashlightImpulse()
+{
+    s_AdaptiveFlashlightTracker.OnImpulse(*cl_time);
+}
+
+void R_AdaptiveFlashlightHudState(bool on)
+{
+    s_AdaptiveFlashlightTracker.OnHudState(*cl_time, on);
+}
+
+static bool R_FlashlightSpotlightsEnabled()
+{
+    return r_flashlight_enable && r_flashlight_enable->GetValue() >= 1 && R_IsDeferredRenderingEnabled();
+}
+
+/*
+	Purpose: determine if dl is an engine flashlight.
+*/
+static cl_entity_t* R_GetEngineFlashlightPlayer(dlight_t* dl)
+{
+    if (!R_FlashlightSpotlightsEnabled())
+        return nullptr;
+
     if (dl->key >= 1 && dl->key <= gEngfuncs.GetMaxClients())
     {
         auto ent = gEngfuncs.GetEntityByIndex(dl->key);
 
         if (ent && ent->player)
             return ent;
-    }
-
-    return nullptr;
-}
-
-/*
-	Purpose: determine if dl is an engine flashlight.
-*/
-bool R_IsDLightFlashlight(dlight_t* dl)
-{
-    if (!r_flashlight_enable || r_flashlight_enable->GetValue() < 1)
-        return false;
-
-    if (!R_IsDeferredRenderingEnabled())
-        return false;
-
-    if (dl->key >= 1 && dl->key <= gEngfuncs.GetMaxClients())
-    {
-        auto ent = gEngfuncs.GetEntityByIndex(dl->key);
-
-        if (ent && ent->player)
-            return true;
     }
 
     if (g_bIsAoMDC)
@@ -664,7 +679,7 @@ bool R_IsDLightFlashlight(dlight_t* dl)
         }
     }
 
-    return false;
+    return nullptr;
 }
 
 void R_SetGBufferBlend(int blendsrc, int blenddst)
@@ -1838,6 +1853,86 @@ std::shared_ptr<CDynamicLight> R_GetEngineDynamicLight(int index)
     return dynamicLight;
 }
 
+static bool R_SetupFlashlight(CDynamicLight& light, const dlight_t& dl, const cl_entity_t* player, float distance)
+{
+    vec3_t origin, angles;
+    vec3_t forward, right, up;
+
+    if (player == gEngfuncs.GetLocalPlayer() && R_IsRenderingFirstPersonView())
+    {
+        VectorCopy((*r_refdef.viewangles), angles);
+        AngleVectors(angles, forward, right, up);
+
+        bool usingAttachment = false;
+        if (cl_viewent && cl_viewent->model && r_flashlight_attachment->GetValue() > 0)
+        {
+            const int  attachmentIndex = math_clamp((int)r_flashlight_attachment->GetValue(), 1, 4) - 1;
+            const auto studiohdr       = (studiohdr_t*)IEngineStudio.Mod_Extradata(cl_viewent->model);
+            if (studiohdr && attachmentIndex < studiohdr->numattachments)
+            {
+                VectorCopy(cl_viewent->attachment[attachmentIndex], origin);
+                usingAttachment = true;
+            }
+        }
+
+        if (!usingAttachment)
+        {
+            VectorCopy((*r_refdef.vieworg), origin);
+            VectorMA(origin, 2, up, origin);
+            VectorMA(origin, cl_righthand && cl_righthand->value > 0 ? 10 : -10, right, origin);
+        }
+    }
+    else
+    {
+        VectorCopy(player->angles, angles);
+        angles[0] *= -3.0f;
+        AngleVectors(angles, forward, right, up);
+
+        VectorCopy(player->origin, origin);
+        VectorMA(origin, 8, up, origin);
+        VectorMA(origin, 10, right, origin);
+    }
+
+    const bool isNewSvEngine = g_iEngineType == ENGINE_SVENGINE && g_dwEngineBuildnum >= 10152;
+    const auto traceLine     = isNewSvEngine ? (pmove_10152 ? pmove_10152->PM_PlayerTrace : nullptr) : (pmove ? pmove->PM_PlayerTrace : nullptr);
+    if (!traceLine)
+        return false;
+
+    vec3_t end;
+    VectorMA(origin, distance, forward, end);
+
+    // Trace without hitboxes and restore the movement API's hull afterward.
+    auto&     useHull   = isNewSvEngine ? pmove_10152->usehull : pmove->usehull;
+    const int savedHull = useHull;
+    useHull             = 2;
+    const auto trace    = traceLine(origin, end, PM_GLASS_IGNORE, -1);
+    useHull             = savedHull;
+
+    if (trace.startsolid || trace.fraction * distance < r_flashlight_min_distance->GetValue())
+        return false;
+
+    light.type                = DynamicLightType_Spot;
+    light.source_entity_index = player->index;
+    light.distance            = distance;
+    light.coneAngle           = r_flashlight_cone_degree->GetValue() * M_PI / 360;
+    light.size                = distance * tanf(light.coneAngle);
+    VectorCopy(origin, light.origin);
+    VectorCopy(angles, light.angles);
+    light.color[0] = dl.color.r / 255.0f;
+    light.color[1] = dl.color.g / 255.0f;
+    light.color[2] = dl.color.b / 255.0f;
+
+    light.ambient     = r_flashlight_ambient->GetValue();
+    light.diffuse     = r_flashlight_diffuse->GetValue();
+    light.specular    = r_flashlight_specular->GetValue();
+    light.specularpow = r_flashlight_specularpow->GetValue();
+
+    light.static_shadow_size  = 0;
+    light.dynamic_shadow_size = 256;
+    light.shadow              = 1;
+    return true;
+}
+
 /*
 	Purpose: Map cl_dlights array to g_EngineDynamicLights
 */
@@ -1863,189 +1958,95 @@ void R_ProcessEngineDynamicLights()
             continue;
         }
 
-        if (R_IsDLightFlashlight(dl))
+        if (const auto player = R_GetEngineFlashlightPlayer(dl))
         {
-            vec3_t dlight_origin;
-            vec3_t dlight_angles;
-            vec3_t dlight_vforward;
-            vec3_t dlight_vright;
-            vec3_t dlight_vup;
-
-            auto ent = R_GetDLightBindingEntity(dl);
-
-            if (!ent)
-            {
+            if (!R_SetupFlashlight(*dynamicLight, *dl, player, r_flashlight_distance->GetValue()))
                 dynamicLight->type = DynamicLightType_Unknown;
-                continue;
-            }
-
-            dynamicLight->source_entity_index = ent->index;
-
-            bool bIsFromLocalPlayer = (ent == gEngfuncs.GetLocalPlayer()) ? true : false;
-
-            vec3_t org = {0};
-            vec3_t end = {0};
-
-            float maxDistance = r_flashlight_distance->GetValue();
-            float minDistance = r_flashlight_min_distance->GetValue();
-
-            if (bIsFromLocalPlayer && R_IsRenderingFirstPersonView())
-            {
-                VectorCopy((*r_refdef.viewangles), dlight_angles);
-                AngleVectors(dlight_angles, dlight_vforward, dlight_vright, dlight_vup);
-
-                bool bUsingAttachment = false;
-
-                if (cl_viewent && cl_viewent->model && r_flashlight_attachment->GetValue() > 0)
-                {
-                    int attachmentIndex = (int)(r_flashlight_attachment->GetValue());
-
-                    attachmentIndex = math_clamp(attachmentIndex, 1, 4) - 1;
-
-                    if (cl_viewent->model)
-                    {
-                        auto pstudiohdr = (studiohdr_t*)IEngineStudio.Mod_Extradata(cl_viewent->model);
-
-                        if (pstudiohdr)
-                        {
-                            auto numattachments = pstudiohdr->numattachments;
-
-                            if (attachmentIndex < numattachments)
-                            {
-                                bUsingAttachment = true;
-
-                                VectorCopy(cl_viewent->attachment[attachmentIndex], org);
-                            }
-                        }
-                    }
-                }
-
-                if (!bUsingAttachment)
-                {
-                    VectorCopy((*r_refdef.vieworg), org);
-                    VectorMA(org, 2, dlight_vup, org);
-                    if (cl_righthand && cl_righthand->value > 0)
-                    {
-                        VectorMA(org, 10, dlight_vright, org);
-                    }
-                    else
-                    {
-                        VectorMA(org, -10, dlight_vright, org);
-                    }
-                }
-
-                VectorCopy(org, dlight_origin);
-                VectorMA(org, maxDistance, dlight_vforward, end);
-            }
-            else
-            {
-                VectorCopy(ent->angles, dlight_angles);
-                dlight_angles[0] = dlight_angles[0] * -3.0f;
-
-                AngleVectors(dlight_angles, dlight_vforward, dlight_vright, dlight_vup);
-
-                VectorCopy(ent->origin, org);
-                VectorMA(org, 8, dlight_vup, org);
-                VectorMA(org, 10, dlight_vright, org);
-
-                VectorCopy(org, dlight_origin);
-                VectorMA(org, maxDistance, dlight_vforward, end);
-            }
-#if 1 //Don't do such thing for spotlight
-            struct pmtrace_s trace{};
-
-            if (g_iEngineType == ENGINE_SVENGINE && g_dwEngineBuildnum >= 10152)
-            {
-                // Trace a line outward, don't use hitboxes (too slow)
-                pmove_10152->usehull = 2;
-                trace                = pmove_10152->PM_PlayerTrace(dlight_origin, end, PM_GLASS_IGNORE, -1);
-
-                float distance = trace.fraction * maxDistance;
-
-                if (trace.startsolid || distance < minDistance)
-                {
-                    dynamicLight->type = DynamicLightType_Unknown;
-                    continue;
-                }
-            }
-            else
-            {
-                // Trace a line outward, don't use hitboxes (too slow)
-                pmove->usehull = 2;
-                trace          = pmove->PM_PlayerTrace(dlight_origin, end, PM_GLASS_IGNORE, -1);
-
-                float distance = trace.fraction * maxDistance;
-
-                if (trace.startsolid || distance < minDistance)
-                {
-                    dynamicLight->type = DynamicLightType_Unknown;
-                    continue;
-                }
-            }
-#endif
-            float coneAngle    = r_flashlight_cone_degree->GetValue() * M_PI / 360;
-            float coneTanAngle = tanf(coneAngle);
-            float radius       = maxDistance * coneTanAngle;
-
-            float ambient     = r_flashlight_ambient->GetValue();
-            float diffuse     = r_flashlight_diffuse->GetValue();
-            float specular    = r_flashlight_specular->GetValue();
-            float specularpow = r_flashlight_specularpow->GetValue();
-
-            vec3_t dlight_color;
-            dlight_color[0] = (float)dl->color.r / 255.0f;
-            dlight_color[1] = (float)dl->color.g / 255.0f;
-            dlight_color[2] = (float)dl->color.b / 255.0f;
-
-            dynamicLight->type = DynamicLightType_Spot;
-
-            dynamicLight->distance  = maxDistance;
-            dynamicLight->size      = radius;
-            dynamicLight->coneAngle = coneAngle;
-            VectorCopy(dlight_origin, dynamicLight->origin);
-            VectorCopy(dlight_angles, dynamicLight->angles);
-            VectorCopy(dlight_color, dynamicLight->color);
-
-            dynamicLight->ambient     = ambient;
-            dynamicLight->diffuse     = diffuse;
-            dynamicLight->specular    = specular;
-            dynamicLight->specularpow = specularpow;
-
-            dynamicLight->static_shadow_size  = 0;
-            dynamicLight->dynamic_shadow_size = 256;
-            dynamicLight->shadow              = 1;
+            continue;
         }
-        else
+
+        dynamicLight->type = DynamicLightType_Point;
+
+        dynamicLight->size = math_clamp(dl->radius, 0, 999999);
+        VectorCopy(dl->origin, dynamicLight->origin);
+        dynamicLight->color[0] = dl->color.r / 255.0f;
+        dynamicLight->color[1] = dl->color.g / 255.0f;
+        dynamicLight->color[2] = dl->color.b / 255.0f;
+
+        dynamicLight->ambient     = r_dynlight_ambient->GetValue();
+        dynamicLight->diffuse     = r_dynlight_diffuse->GetValue();
+        dynamicLight->specular    = r_dynlight_specular->GetValue();
+        dynamicLight->specularpow = r_dynlight_specularpow->GetValue();
+
+        dynamicLight->static_shadow_size  = 0;
+        dynamicLight->dynamic_shadow_size = 0;
+        dynamicLight->shadow              = 0;
+    }
+}
+
+static bool R_AddAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS>& samples)
+{
+    const auto localPlayer = gEngfuncs.GetLocalPlayer();
+    if (!s_AdaptiveFlashlightEnabled || s_AdaptiveFlashlightEnabled->value < 1 ||
+        !R_FlashlightSpotlightsEnabled() || !localPlayer || r_params.maxclients <= 1 || r_params.health <= 0 ||
+        r_params.spectator || r_params.intermission || r_params.demoplayback ||
+        *cl_viewentity != localPlayer->index || !R_IsRenderingFirstPersonView())
+    {
+        R_ResetAdaptiveFlashlight();
+        return false;
+    }
+
+    for (size_t i = 0; i < g_EngineDynamicLights.size() && i < samples.size(); ++i)
+    {
+        const auto& light = g_EngineDynamicLights[i];
+        if (!light)
+            continue;
+        // Prefer the engine's identified flashlight to any inferred source.
+        if (light->type == DynamicLightType_Spot && light->source_entity_index == localPlayer->index)
         {
-            dynamicLight->type = DynamicLightType_Point;
-
-            vec3_t dlight_color;
-            dlight_color[0] = (float)dl->color.r / 255.0f;
-            dlight_color[1] = (float)dl->color.g / 255.0f;
-            dlight_color[2] = (float)dl->color.b / 255.0f;
-
-            float ambient     = r_dynlight_ambient->GetValue();
-            float diffuse     = r_dynlight_diffuse->GetValue();
-            float specular    = r_dynlight_specular->GetValue();
-            float specularpow = r_dynlight_specularpow->GetValue();
-
-            float radius = math_clamp(dl->radius, 0, 999999);
-
-            vec3_t distToLight;
-            VectorSubtract((*r_refdef.vieworg), dl->origin, distToLight);
-
-            dynamicLight->size = radius;
-            VectorCopy(dl->origin, dynamicLight->origin);
-            VectorCopy(dlight_color, dynamicLight->color);
-
-            dynamicLight->ambient     = ambient;
-            dynamicLight->diffuse     = diffuse;
-            dynamicLight->specular    = specular;
-            dynamicLight->specularpow = specularpow;
-
-            dynamicLight->static_shadow_size  = 0;
-            dynamicLight->dynamic_shadow_size = 0;
-            dynamicLight->shadow              = 0;
+            s_AdaptiveFlashlightTracker.ClearSamples();
+            return false;
         }
+
+        const auto& dl = cl_dlights[i];
+        if (light->type != DynamicLightType_Point || dl.key != 0 || dl.minlight != 0 || dl.dark)
+            continue;
+
+        const auto rgb = (static_cast<std::uint32_t>(dl.color.r) << 16) | (static_cast<std::uint32_t>(dl.color.g) << 8) | dl.color.b;
+        samples[i]     = {{dl.origin[0], dl.origin[1], dl.origin[2]}, dl.die, dl.radius, dl.decay, rgb};
+    }
+
+    vec3_t eye, forward, right, up;
+    VectorAdd(r_params.simorg, r_params.viewheight, eye);
+    AngleVectors(r_params.cl_viewangles, forward, right, up);
+    const auto match = s_AdaptiveFlashlightTracker.Select(*cl_time, samples, eye, forward);
+    if (!match)
+        return false;
+
+    if (!s_AdaptiveFlashlight)
+        s_AdaptiveFlashlight = std::make_shared<CDynamicLight>();
+
+    // Bound the cone by the reach of the received point light as well as the
+    // local flashlight distance.
+    const float distance = min(match->reach, r_flashlight_distance->GetValue());
+    if (!R_SetupFlashlight(*s_AdaptiveFlashlight, cl_dlights[match->index], localPlayer, distance))
+        return false;
+
+    const auto before = g_VisibleDynamicLights.size();
+    R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
+    return g_VisibleDynamicLights.size() != before;
+}
+
+void R_AddVisibleEngineDynamicLights(bool checkAdaptiveFlashlight)
+{
+    std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS> samples{};
+    const bool                                          replaced = checkAdaptiveFlashlight && R_AddAdaptiveFlashlight(samples);
+
+    for (size_t i = 0; i < g_EngineDynamicLights.size(); ++i)
+    {
+        if (replaced && i < samples.size() && s_AdaptiveFlashlightTracker.WasObserved(samples[i]))
+            continue;
+        if (g_EngineDynamicLights[i])
+            R_AddVisibleDynamicLight(g_EngineDynamicLights[i]);
     }
 }

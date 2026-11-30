@@ -91,7 +91,9 @@ The implementation is [HBAO or Horizon-Based-Ambient-Occlusion](https://github.c
 
 `r_deferred_lighting` set to 1 to enable deferred shading pipeline.
 
-`r_flashlight_enable` is to enable or disable spotlight-based flashlights. (only available when `r_light_dynamic` set to 1)
+`r_flashlight_enable 1` enables spotlight flashlights. They require `r_deferred_lighting 1` and `r_gamma_blend 0`.
+
+`r_flashlight_auto 1` (default) recognizes some AMXX flashlights for the local first-person view in Counter-Strike multiplayer. The engine flashlight takes priority. After `impulse 100` or a HUD flashlight-on message, Renderer looks for a short-lived anonymous point light that refreshes near the crosshair. A match becomes a spotlight with the received color. Lights without enough evidence remain point lights. Set `r_flashlight_auto 0` to disable this compatibility path.
 
 `r_flashlight_cone_consine` is the cosine of angle of flashlight cone. value between 0.8 and 0.99 is recommended.
 

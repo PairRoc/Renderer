@@ -131,6 +131,8 @@ void IPluginsV4::LoadClient(cl_exportfuncs_t* pExportFunc)
     pExportFunc->HUD_CreateEntities          = HUD_CreateEntities;
     pExportFunc->HUD_PlayerMoveInit          = HUD_PlayerMoveInit;
     pExportFunc->V_CalcRefdef                = V_CalcRefdef;
+    if (pExportFunc->CL_CreateMove)
+        pExportFunc->CL_CreateMove = CL_CreateMove;
 
     g_ClientDLLInfo.ImageBase = g_pMetaHookAPI->GetClientBase();
     g_ClientDLLInfo.ImageSize = g_pMetaHookAPI->GetClientSize();

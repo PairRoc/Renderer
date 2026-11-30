@@ -2,6 +2,7 @@
 #include "exportfuncs.h"
 #include "gl_local.h"
 #include "parsemsg.h"
+#include "usercmd.h"
 #include "qgl.h"
 
 #include "UtilThreadTask.h"
@@ -17,6 +18,26 @@ r_studio_interface_t** gpStudioInterface = NULL;
 bool g_bIsSvenCoop      = false;
 bool g_bIsCounterStrike = false;
 bool g_bIsAoMDC         = false;
+
+static pfnUserMsgHook s_OriginalFlashlightMessage = nullptr;
+
+static bool IsCounterStrikeGame()
+{
+    const auto directory = gEngfuncs.pfnGetGameDirectory();
+    return !strcmp(directory, "cstrike") || !strcmp(directory, "czero") || !strcmp(directory, "czeror");
+}
+
+static int HUD_FlashlightMessage(const char* name, int size, void* data)
+{
+    if (size == 2 && data)
+    {
+        const auto on = static_cast<const unsigned char*>(data)[0];
+        if (on <= 1)
+            R_AdaptiveFlashlightHudState(on == 1);
+    }
+
+    return s_OriginalFlashlightMessage(name, size, data);
+}
 
 static hook_t* g_phook_GameStudioRenderer_StudioDrawPlayer  = NULL;
 static hook_t* g_phook_GameStudioRenderer_StudioSetupBones  = NULL;
@@ -69,6 +90,14 @@ void ClientStudio_UninstallHooks(void)
 void HUD_Init(void)
 {
     gExportfuncs.HUD_Init();
+
+    if (IsCounterStrikeGame())
+    {
+        // The client registers its Flashlight HUD handler during HUD_Init.
+        auto message = g_pMetaHookAPI->FindUserMsgHook("Flashlight");
+        if (message && message->function && message->function != HUD_FlashlightMessage)
+            s_OriginalFlashlightMessage = g_pMetaHookAPI->HookUserMsg("Flashlight", HUD_FlashlightMessage);
+    }
 
     R_Init();
 
@@ -231,7 +260,7 @@ int HUD_GetStudioModelInterface(int version, struct r_studio_interface_s** ppint
     ClientStudio_FillAddress(ppinterface);
     ClientStudio_InstallHooks();
 
-    if (!strcmp(gEngfuncs.pfnGetGameDirectory(), "cstrike") || !strcmp(gEngfuncs.pfnGetGameDirectory(), "czero") || !strcmp(gEngfuncs.pfnGetGameDirectory(), "czeror"))
+    if (IsCounterStrikeGame())
     {
         g_bIsCounterStrike = true;
 
@@ -284,11 +313,28 @@ void HUD_CreateEntities(void)
     R_AllocateEntityComponentsForVisEdicts();
 }
 
+void CL_CreateMove(float frametime, struct usercmd_s* cmd, int active)
+{
+    gExportfuncs.CL_CreateMove(frametime, cmd, active);
+
+    // Read the regular flashlight input even if the server replaces its effect.
+    if (g_bIsCounterStrike && active && cmd && cmd->impulse == 100)
+        R_AdaptiveFlashlightImpulse();
+}
+
 //Client DLL Shutting down...
 
 void HUD_Shutdown(void)
 {
+    if (s_OriginalFlashlightMessage)
+    {
+        auto message = g_pMetaHookAPI->FindUserMsgHook("Flashlight");
+        if (message && message->function == HUD_FlashlightMessage)
+            g_pMetaHookAPI->HookUserMsg("Flashlight", s_OriginalFlashlightMessage);
+    }
+
     gExportfuncs.HUD_Shutdown();
+    s_OriginalFlashlightMessage = nullptr;
 
     R_SaveProgramStates_f();
 
@@ -303,6 +349,8 @@ void HUD_Shutdown(void)
 
 void HUD_OnClientDisconnect(void)
 {
+    R_ResetAdaptiveFlashlight();
+
     //The engine have done Mod_Clear before...
 
     //TODO: free bsp VBO?

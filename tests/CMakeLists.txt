@@ -61,6 +61,11 @@ target_compile_features(gl_shader_cache_tests PRIVATE cxx_std_20)
 target_compile_options(gl_shader_cache_tests PRIVATE /UNDEBUG)
 add_test(NAME gl_shader_cache_tests COMMAND gl_shader_cache_tests)
 
+add_executable(adaptive_flashlight_tests adaptive_flashlight_tests.cpp)
+target_compile_features(adaptive_flashlight_tests PRIVATE cxx_std_20)
+target_compile_options(adaptive_flashlight_tests PRIVATE /UNDEBUG)
+add_test(NAME adaptive_flashlight_tests COMMAND adaptive_flashlight_tests)
+
 add_executable(gl_shader_parallel_integration_tests gl_shader_parallel_integration_tests.cpp ../src/gl_shader_parallel.cpp)
 target_compile_definitions(gl_shader_parallel_integration_tests PRIVATE GLEW_STATIC GLFW_INCLUDE_NONE)
 target_compile_options(gl_shader_parallel_integration_tests PRIVATE /UNDEBUG)
