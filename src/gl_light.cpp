@@ -1984,7 +1984,7 @@ void R_ProcessEngineDynamicLights()
     }
 }
 
-static bool R_AddAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS>& samples)
+static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS>& samples)
 {
     const auto localPlayer = gEngfuncs.GetLocalPlayer();
     if (!s_AdaptiveFlashlightEnabled || s_AdaptiveFlashlightEnabled->value < 1 ||
@@ -2021,7 +2021,7 @@ static bool R_AddAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_D
     AngleVectors(r_params.cl_viewangles, forward, right, up);
     const auto match = s_AdaptiveFlashlightTracker.Select(*cl_time, samples, eye, forward);
     if (!match)
-        return false;
+        return true;
 
     if (!s_AdaptiveFlashlight)
         s_AdaptiveFlashlight = std::make_shared<CDynamicLight>();
@@ -2029,22 +2029,19 @@ static bool R_AddAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MAX_D
     // Bound the cone by the reach of the received point light as well as the
     // local flashlight distance.
     const float distance = min(match->reach, r_flashlight_distance->GetValue());
-    if (!R_SetupFlashlight(*s_AdaptiveFlashlight, cl_dlights[match->index], localPlayer, distance))
-        return false;
-
-    const auto before = g_VisibleDynamicLights.size();
-    R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
-    return g_VisibleDynamicLights.size() != before;
+    if (R_SetupFlashlight(*s_AdaptiveFlashlight, cl_dlights[match->index], localPlayer, distance))
+        R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
+    return true;
 }
 
 void R_AddVisibleEngineDynamicLights(bool checkAdaptiveFlashlight)
 {
     std::array<AdaptiveFlashlight::Sample, MAX_DLIGHTS> samples{};
-    const bool                                          replaced = checkAdaptiveFlashlight && R_AddAdaptiveFlashlight(samples);
+    const bool                                          tracking = checkAdaptiveFlashlight && R_UpdateAdaptiveFlashlight(samples);
 
     for (size_t i = 0; i < g_EngineDynamicLights.size(); ++i)
     {
-        if (replaced && i < samples.size() && s_AdaptiveFlashlightTracker.WasObserved(samples[i]))
+        if (tracking && i < samples.size() && s_AdaptiveFlashlightTracker.ShouldSuppress(samples[i], *cl_time))
             continue;
         if (g_EngineDynamicLights[i])
             R_AddVisibleDynamicLight(g_EngineDynamicLights[i]);

@@ -50,8 +50,11 @@ public:
         m_LastReach  = 0;
         m_Confirmed  = false;
         m_Refreshes  = 0;
-        m_Recent     = {};
-        m_NextSample = 0;
+        for (auto& recent : m_Recent)
+        {
+            if (!recent.replaced)
+                recent = {};
+        }
     }
 
     std::optional<Match> Select(double now, std::span<const Sample> samples, const float* eye, const float* forward)
@@ -88,39 +91,72 @@ public:
         if (!selected)
             return std::nullopt;
 
-        const auto& sample = samples[selected->index];
+        const auto& sample   = samples[selected->index];
+        const auto  previous = m_LastSample;
         // The same light slot can be visible for many rendered frames. Count
         // newly expiring samples, including updates allocated into other slots.
         if (!m_Refreshes || (sample.die > m_LastSample.die && (m_Confirmed || now - m_LastRefresh >= 0.025)))
         {
-            m_LastSample           = sample;
-            m_LastReach            = selected->reach;
-            m_LastRefresh          = now;
-            m_Recent[m_NextSample] = sample;
-            m_NextSample           = (m_NextSample + 1) % m_Recent.size();
-            if (!m_Confirmed)
-                m_Confirmed = ++m_Refreshes >= (m_HudOn ? 2 : 3);
+            m_LastSample  = sample;
+            m_LastReach   = selected->reach;
+            m_LastRefresh = now;
+            if (!m_Confirmed && ++m_Refreshes >= (m_HudOn ? 2 : 3))
+            {
+                m_Confirmed = true;
+                for (auto& recent : m_Recent)
+                    recent.replaced = recent.sample.die > now;
+            }
+            Remember(sample);
         }
 
-        if (m_Confirmed && WasObserved(sample))
-            return selected;
+        if (!m_Confirmed || !SameSample(sample, m_LastSample))
+            return std::nullopt;
 
-        return std::nullopt;
+        // The server can deliver multiple refreshes between rendered frames.
+        // Keep close duplicates of either endpoint when turning to a new one.
+        for (const auto& other : samples)
+        {
+            if (IsLiveCandidate(other, now) && (Overlaps(other, sample) || Overlaps(other, previous)))
+                Remember(other);
+        }
+        return selected;
     }
 
-    bool WasObserved(const Sample& sample) const
+    bool ShouldSuppress(const Sample& sample, double now) const
     {
-        if (!sample.rgb)
+        if (!sample.rgb || sample.die <= now)
             return false;
         for (const auto& recent : m_Recent)
         {
-            if (SameSample(sample, recent))
+            if (recent.replaced && SameSample(sample, recent.sample))
                 return true;
         }
         return false;
     }
 
 private:
+    struct Observation
+    {
+        Sample sample{};
+        bool   replaced{};
+    };
+
+    void Remember(const Sample& sample)
+    {
+        auto* oldest = &m_Recent.front();
+        for (auto& recent : m_Recent)
+        {
+            if (SameSample(sample, recent.sample))
+            {
+                recent.replaced |= m_Confirmed;
+                return;
+            }
+            if (recent.sample.die < oldest->sample.die)
+                oldest = &recent;
+        }
+        *oldest = {sample, m_Confirmed};
+    }
+
     void UpdateTime(double now)
     {
         if (now < m_LastTime)
@@ -134,11 +170,26 @@ private:
             sample.origin == observed.origin && (sample.radius == observed.radius || (sample.decay > 0 && sample.radius < observed.radius));
     }
 
-    static float ReachIfAligned(const Sample& sample, double now, const float* eye, const float* forward)
+    static bool Overlaps(const Sample& sample, const Sample& anchor)
+    {
+        const float expiryDelta = sample.die - anchor.die;
+        const float x           = sample.origin[0] - anchor.origin[0];
+        const float y           = sample.origin[1] - anchor.origin[1];
+        const float z           = sample.origin[2] - anchor.origin[2];
+        return sample.rgb == anchor.rgb && sample.radius == anchor.radius && sample.decay == anchor.decay &&
+            expiryDelta >= -0.125f && expiryDelta <= 0.125f && x * x + y * y + z * z <= 48 * 48;
+    }
+
+    static bool IsLiveCandidate(const Sample& sample, double now)
     {
         const double remaining = sample.die - now;
+        return sample.rgb && remaining > 0 && remaining <= 0.401 && sample.radius > 0 && sample.radius <= 512;
+    }
+
+    static float ReachIfAligned(const Sample& sample, double now, const float* eye, const float* forward)
+    {
         // TE_DLIGHT beam endpoints are small, short-lived world lights.
-        if (!sample.rgb || !(remaining > 0 && remaining <= 0.401) || !(sample.radius > 0 && sample.radius <= 512))
+        if (!IsLiveCandidate(sample, now))
             return 0;
 
         const float x     = sample.origin[0] - eye[0];
@@ -157,17 +208,16 @@ private:
         return depth + sample.radius;
     }
 
-    // A few samples can overlap when a server refreshes early. Keep their
-    // values so a reused light slot cannot suppress a different effect.
-    std::array<Sample, 16> m_Recent{};
-    Sample                 m_LastSample{};
-    float                  m_LastReach{};
-    std::size_t            m_NextSample{};
-    double                 m_ImpulseUntil = -1;
-    double                 m_LastTime{};
-    double                 m_LastRefresh{};
-    int                    m_Refreshes{};
-    bool                   m_HudOn{};
-    bool                   m_Confirmed{};
+    // Match values instead of slot indices so a reused slot cannot suppress a
+    // different effect. Replaced samples stay hidden until their own expiry.
+    std::array<Observation, 32> m_Recent{};
+    Sample                      m_LastSample{};
+    float                       m_LastReach{};
+    double                      m_ImpulseUntil = -1;
+    double                      m_LastTime{};
+    double                      m_LastRefresh{};
+    int                         m_Refreshes{};
+    bool                        m_HudOn{};
+    bool                        m_Confirmed{};
 };
 } // namespace AdaptiveFlashlight

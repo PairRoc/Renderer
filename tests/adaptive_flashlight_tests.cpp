@@ -30,11 +30,11 @@ static void TestImpulseAndRepeatedRefreshes()
     lights[2]        = {{263, 0, 28}, 10.4f, 80, 0, 0xd8c080};
     const auto match = tracker.Select(10.2, lights, eye, forward);
     assert(match && match->index == 2 && match->reach == 343);
-    assert(tracker.WasObserved(lights[1]));
+    assert(tracker.ShouldSuppress(lights[1], 10.2));
 
     // A different effect that reuses the slot must still render as a point.
     lights[1].origin[1] = 60;
-    assert(!tracker.WasObserved(lights[1]));
+    assert(!tracker.ShouldSuppress(lights[1], 10.2));
 
     const auto held = tracker.Select(10.25, lights, eye, turned);
     assert(held && held->index == 2 && held->reach == 343);
@@ -62,7 +62,8 @@ static void TestHudAndClientTimeReset()
 
     tracker.OnHudState(25.11, false);
     assert(!tracker.Select(25.12, {&light, 1}, eye, forward));
-    assert(!tracker.WasObserved(light));
+    assert(tracker.ShouldSuppress(light, 25.12));
+    assert(!tracker.ShouldSuppress(light, 25.31));
 
     tracker.OnHudState(25.2, true);
     light.die = 1.2f;
@@ -91,7 +92,7 @@ static void TestRejectedLights()
         assert(!tracker.Select(50 + i * 0.05, lights, eye, forward));
         for (auto& light : lights)
         {
-            assert(!tracker.WasObserved(light));
+            assert(!tracker.ShouldSuppress(light, 50.2));
             light.die += 0.05f;
         }
     }
@@ -102,7 +103,47 @@ static void TestRejectedLights()
     light.rgb = 0x00aaff;
     assert(!tracker.Select(50.2, {&light, 1}, eye, forward));
     tracker.ClearSamples();
-    assert(!tracker.WasObserved(light));
+    assert(!tracker.ShouldSuppress(light, 50.2));
+}
+
+static void TestOverlappingSamplesDuringTurn()
+{
+    Tracker tracker;
+    Sample  lights[] = {
+        {{256, 0, 28}, 30.2f, 80, 0, 0xd8c080},
+        {},
+        {},
+        {},
+        {},
+    };
+    tracker.OnHudState(30, true);
+    assert(!tracker.Select(30, lights, eye, forward));
+
+    // Two refreshes arrive between rendered frames. An older spot lies just
+    // outside the current aim tolerance but close to the tracked endpoint.
+    lights[1]        = {{259, 0, 28}, 30.3f, 80, 0, 0xd8c080};
+    lights[2]        = {{258, 37, 28}, 30.25f, 80, 0, 0xd8c080};
+    lights[3]        = {{258, 96, 28}, 30.25f, 80, 0, 0xd8c080};
+    lights[4]        = {{258, 37, 28}, 30.25f, 120, 0, 0xd8c080};
+    const auto match = tracker.Select(30.1, lights, eye, forward);
+    assert(match && match->index == 1);
+    assert(tracker.ShouldSuppress(lights[2], 30.1));
+    assert(!tracker.ShouldSuppress(lights[3], 30.1));
+    assert(!tracker.ShouldSuppress(lights[4], 30.1));
+
+    lights[0]        = {{0, 256, 28}, 30.4f, 80, 0, 0xd8c080};
+    lights[4]        = {{258, -34, 28}, 30.32f, 80, 0, 0xd8c080};
+    const auto moved = tracker.Select(30.2, lights, eye, turned);
+    assert(moved && moved->index == 0);
+    assert(tracker.ShouldSuppress(lights[2], 30.2));
+    assert(tracker.ShouldSuppress(lights[4], 30.2));
+
+    // Reusing the newest slot can leave a previously identified point alive.
+    // If there is no cone this frame, it must still stay hidden until expiry.
+    lights[0] = {};
+    assert(!tracker.Select(30.21, lights, eye, turned));
+    assert(tracker.ShouldSuppress(lights[2], 30.21));
+    assert(!tracker.ShouldSuppress(lights[2], 30.26));
 }
 
 int main()
@@ -110,4 +151,5 @@ int main()
     TestImpulseAndRepeatedRefreshes();
     TestHudAndClientTimeReset();
     TestRejectedLights();
+    TestOverlappingSamplesDuringTurn();
 }
