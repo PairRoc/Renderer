@@ -10,6 +10,8 @@
 
 namespace AdaptiveFlashlight
 {
+inline constexpr float NearTraceDistance = 48;
+
 struct Sample
 {
     std::array<float, 3> origin{};
@@ -62,10 +64,13 @@ public:
         }
     }
 
-    std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward)
+    std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward, const float* nearHit = nullptr)
     {
         UpdateTime(now);
-        RecordAim(now, eye, forward);
+        Aim currentAim{now, {eye[0], eye[1], eye[2]}, {forward[0], forward[1], forward[2]}};
+        if (nearHit)
+            currentAim.nearHit = std::array<float, 3>{nearHit[0], nearHit[1], nearHit[2]};
+        RecordAim(currentAim);
 
         const double sinceRefresh = now - m_LastRefresh;
         const double timeout      = m_Confirmed ? HoldTime() + FadeTime : 0.35;
@@ -92,7 +97,7 @@ public:
                     (selected && sample.die <= selected->die) || ShouldSuppress(sample, now))
                     continue;
 
-                const float alignedReach = MatchAim(sample, now, eye, forward);
+                const float alignedReach = MatchAim(sample, currentAim);
                 if (alignedReach > 0)
                 {
                     selected = &sample;
@@ -138,9 +143,10 @@ public:
 private:
     struct Aim
     {
-        double               time = -1;
-        std::array<float, 3> eye{};
-        std::array<float, 3> forward{};
+        double                              time = -1;
+        std::array<float, 3>                eye{};
+        std::array<float, 3>                forward{};
+        std::optional<std::array<float, 3>> nearHit{};
     };
 
     static constexpr double FadeTime = 0.1;
@@ -150,28 +156,28 @@ private:
         return std::clamp(2 * m_Period + 2 * m_Jitter, 0.18, 0.45);
     }
 
-    void RecordAim(double now, const float* eye, const float* forward)
+    void RecordAim(const Aim& aim)
     {
         // Sample at most 120 poses per second so high render rates do not
         // shorten the history window.
         const auto& last = m_AimHistory[(m_NextAim + m_AimHistory.size() - 1) % m_AimHistory.size()];
-        if (now - last.time < 1.0 / 120)
+        if (aim.time - last.time < 1.0 / 120)
             return;
-        m_AimHistory[m_NextAim] = {now, {eye[0], eye[1], eye[2]}, {forward[0], forward[1], forward[2]}};
+        m_AimHistory[m_NextAim] = aim;
         m_NextAim               = (m_NextAim + 1) % m_AimHistory.size();
     }
 
-    float MatchAim(const Sample& sample, double now, const float* eye, const float* forward) const
+    float MatchAim(const Sample& sample, const Aim& currentAim) const
     {
-        if (const float reach = ReachIfAligned(sample, eye, forward); reach > 0)
+        if (const float reach = ReachIfAligned(sample, currentAim); reach > 0)
             return reach;
 
         for (std::size_t i = 0; i < m_AimHistory.size(); ++i)
         {
             const auto& aim = m_AimHistory[(m_NextAim + m_AimHistory.size() - 1 - i) % m_AimHistory.size()];
-            if (now - aim.time > 0.3)
+            if (currentAim.time - aim.time > 0.3)
                 break;
-            if (const float reach = ReachIfAligned(sample, aim.eye.data(), aim.forward.data()); reach > 0)
+            if (const float reach = ReachIfAligned(sample, aim); reach > 0)
                 return reach;
         }
         return 0;
@@ -270,14 +276,29 @@ private:
         return sample.rgb && remaining > 0 && remaining <= 0.401 && sample.radius > 0 && sample.radius <= 512;
     }
 
-    static float ReachIfAligned(const Sample& sample, const float* eye, const float* forward)
+    static float ReachIfAligned(const Sample& sample, const Aim& aim)
     {
-        const float x     = sample.origin[0] - eye[0];
-        const float y     = sample.origin[1] - eye[1];
-        const float z     = sample.origin[2] - eye[2];
-        const float depth = x * forward[0] + y * forward[1] + z * forward[2];
-        if (!(depth >= 32 && depth <= 8192))
+        const float x     = sample.origin[0] - aim.eye[0];
+        const float y     = sample.origin[1] - aim.eye[1];
+        const float z     = sample.origin[2] - aim.eye[2];
+        const float depth = x * aim.forward[0] + y * aim.forward[1] + z * aim.forward[2];
+        if (!(depth >= -4 && depth <= 8192))
             return 0;
+
+        // At arm's length require a nearby surface or player near the point,
+        // since muzzle flashes can also appear just in front of the camera.
+        if (depth < 32)
+        {
+            if (!aim.nearHit)
+                return 0;
+            const auto& hit = *aim.nearHit;
+            const float dx  = sample.origin[0] - hit[0];
+            const float dy  = sample.origin[1] - hit[1];
+            const float dz  = sample.origin[2] - hit[2];
+            if (dx * dx + dy * dy + dz * dz > 24 * 24)
+                return 0;
+            return (std::max)(0.0f, depth) + sample.radius;
+        }
 
         // Allow some displacement due to breathing, recoil and network delay.
         const float tolerance      = 20 + depth * 0.06f;

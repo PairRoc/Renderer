@@ -1853,18 +1853,35 @@ std::shared_ptr<CDynamicLight> R_GetEngineDynamicLight(int index)
     return dynamicLight;
 }
 
-static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_entity_t* player, float distance, float strength = 1)
+static std::optional<pmtrace_t> R_TraceFlashlight(vec3_t origin, vec3_t end, int flags)
+{
+    const bool isNewSvEngine = g_iEngineType == ENGINE_SVENGINE && g_dwEngineBuildnum >= 10152;
+    const auto traceLine     = isNewSvEngine ? (pmove_10152 ? pmove_10152->PM_PlayerTrace : nullptr) : (pmove ? pmove->PM_PlayerTrace : nullptr);
+    if (!traceLine)
+        return std::nullopt;
+
+    // Trace without hitboxes and restore the movement API's hull afterward.
+    auto&     useHull   = isNewSvEngine ? pmove_10152->usehull : pmove->usehull;
+    const int savedHull = useHull;
+    useHull             = 2;
+    const auto trace    = traceLine(origin, end, flags, -1);
+    useHull             = savedHull;
+    return trace;
+}
+
+static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_entity_t* player, float distance, float strength = 1, bool preferEye = false)
 {
     vec3_t origin, angles;
     vec3_t forward, right, up;
 
-    if (player == gEngfuncs.GetLocalPlayer() && R_IsRenderingFirstPersonView())
+    const bool firstPerson = player == gEngfuncs.GetLocalPlayer() && R_IsRenderingFirstPersonView();
+    if (firstPerson)
     {
         VectorCopy((*r_refdef.viewangles), angles);
         AngleVectors(angles, forward, right, up);
 
         bool usingAttachment = false;
-        if (cl_viewent && cl_viewent->model && r_flashlight_attachment->GetValue() > 0)
+        if (!preferEye && cl_viewent && cl_viewent->model && r_flashlight_attachment->GetValue() > 0)
         {
             const int  attachmentIndex = math_clamp((int)r_flashlight_attachment->GetValue(), 1, 4) - 1;
             const auto studiohdr       = (studiohdr_t*)IEngineStudio.Mod_Extradata(cl_viewent->model);
@@ -1893,23 +1910,31 @@ static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_enti
         VectorMA(origin, 10, right, origin);
     }
 
-    const bool isNewSvEngine = g_iEngineType == ENGINE_SVENGINE && g_dwEngineBuildnum >= 10152;
-    const auto traceLine     = isNewSvEngine ? (pmove_10152 ? pmove_10152->PM_PlayerTrace : nullptr) : (pmove ? pmove->PM_PlayerTrace : nullptr);
-    if (!traceLine)
-        return false;
-
     vec3_t end;
-    VectorMA(origin, distance, forward, end);
+    if (!preferEye)
+    {
+        VectorMA(origin, distance, forward, end);
+        const auto trace = R_TraceFlashlight(origin, end, PM_GLASS_IGNORE);
+        if (!trace)
+            return false;
+        if (trace->startsolid || trace->allsolid || trace->fraction * distance < r_flashlight_min_distance->GetValue())
+        {
+            if (!firstPerson || !g_bIsCounterStrike)
+                return false;
+            preferEye = true;
+        }
+    }
 
-    // Trace without hitboxes and restore the movement API's hull afterward.
-    auto&     useHull   = isNewSvEngine ? pmove_10152->usehull : pmove->usehull;
-    const int savedHull = useHull;
-    useHull             = 2;
-    const auto trace    = traceLine(origin, end, PM_GLASS_IGNORE, -1);
-    useHull             = savedHull;
-
-    if (trace.startsolid || trace.fraction * distance < r_flashlight_min_distance->GetValue())
-        return false;
+    if (preferEye)
+    {
+        // A viewmodel attachment can be inside the wall or a nearby player's
+        // hull. Start from the camera and let the shadow pass handle occlusion.
+        VectorCopy((*r_refdef.vieworg), origin);
+        VectorMA(origin, distance, forward, end);
+        const auto trace = R_TraceFlashlight(origin, end, PM_GLASS_IGNORE | PM_STUDIO_IGNORE);
+        if (!trace || trace->startsolid || trace->allsolid)
+            return false;
+    }
 
     light.type                = DynamicLightType_Spot;
     light.source_entity_index = player->index;
@@ -2019,7 +2044,12 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
     vec3_t eye, forward, right, up;
     VectorAdd(r_params.simorg, r_params.viewheight, eye);
     AngleVectors(r_params.cl_viewangles, forward, right, up);
-    const auto beam = s_AdaptiveFlashlightTracker.Update(*cl_time, samples, eye, forward);
+    vec3_t nearEnd;
+    VectorMA(eye, AdaptiveFlashlight::NearTraceDistance, forward, nearEnd);
+    const auto   nearTrace   = R_TraceFlashlight(eye, nearEnd, PM_GLASS_IGNORE | PM_STUDIO_BOX);
+    const bool   nearContact = nearTrace && nearTrace->fraction < 1;
+    const float* nearHit     = nearContact ? (nearTrace->startsolid ? eye : nearTrace->endpos) : nullptr;
+    const auto   beam        = s_AdaptiveFlashlightTracker.Update(*cl_time, samples, eye, forward, nearHit);
     if (!beam)
         return true;
 
@@ -2029,7 +2059,7 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
     // Draw at the current camera even while the next light sample is in flight.
     const float   distance = min(beam->reach, r_flashlight_distance->GetValue());
     const color24 color    = {static_cast<unsigned char>(beam->rgb >> 16), static_cast<unsigned char>(beam->rgb >> 8), static_cast<unsigned char>(beam->rgb)};
-    if (R_SetupFlashlight(*s_AdaptiveFlashlight, color, localPlayer, distance, beam->strength))
+    if (R_SetupFlashlight(*s_AdaptiveFlashlight, color, localPlayer, distance, beam->strength, nearContact))
         R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
     return true;
 }
