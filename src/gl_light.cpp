@@ -1853,7 +1853,7 @@ std::shared_ptr<CDynamicLight> R_GetEngineDynamicLight(int index)
     return dynamicLight;
 }
 
-static bool R_SetupFlashlight(CDynamicLight& light, const dlight_t& dl, const cl_entity_t* player, float distance)
+static bool R_SetupFlashlight(CDynamicLight& light, color24 color, const cl_entity_t* player, float distance, float strength = 1)
 {
     vec3_t origin, angles;
     vec3_t forward, right, up;
@@ -1918,9 +1918,9 @@ static bool R_SetupFlashlight(CDynamicLight& light, const dlight_t& dl, const cl
     light.size                = distance * tanf(light.coneAngle);
     VectorCopy(origin, light.origin);
     VectorCopy(angles, light.angles);
-    light.color[0] = dl.color.r / 255.0f;
-    light.color[1] = dl.color.g / 255.0f;
-    light.color[2] = dl.color.b / 255.0f;
+    light.color[0] = color.r * strength / 255.0f;
+    light.color[1] = color.g * strength / 255.0f;
+    light.color[2] = color.b * strength / 255.0f;
 
     light.ambient     = r_flashlight_ambient->GetValue();
     light.diffuse     = r_flashlight_diffuse->GetValue();
@@ -1960,7 +1960,7 @@ void R_ProcessEngineDynamicLights()
 
         if (const auto player = R_GetEngineFlashlightPlayer(dl))
         {
-            if (!R_SetupFlashlight(*dynamicLight, *dl, player, r_flashlight_distance->GetValue()))
+            if (!R_SetupFlashlight(*dynamicLight, dl->color, player, r_flashlight_distance->GetValue()))
                 dynamicLight->type = DynamicLightType_Unknown;
             continue;
         }
@@ -2019,17 +2019,17 @@ static bool R_UpdateAdaptiveFlashlight(std::array<AdaptiveFlashlight::Sample, MA
     vec3_t eye, forward, right, up;
     VectorAdd(r_params.simorg, r_params.viewheight, eye);
     AngleVectors(r_params.cl_viewangles, forward, right, up);
-    const auto match = s_AdaptiveFlashlightTracker.Select(*cl_time, samples, eye, forward);
-    if (!match)
+    const auto beam = s_AdaptiveFlashlightTracker.Update(*cl_time, samples, eye, forward);
+    if (!beam)
         return true;
 
     if (!s_AdaptiveFlashlight)
         s_AdaptiveFlashlight = std::make_shared<CDynamicLight>();
 
-    // Bound the cone by the reach of the received point light as well as the
-    // local flashlight distance.
-    const float distance = min(match->reach, r_flashlight_distance->GetValue());
-    if (R_SetupFlashlight(*s_AdaptiveFlashlight, cl_dlights[match->index], localPlayer, distance))
+    // Draw at the current camera even while the next light sample is in flight.
+    const float   distance = min(beam->reach, r_flashlight_distance->GetValue());
+    const color24 color    = {static_cast<unsigned char>(beam->rgb >> 16), static_cast<unsigned char>(beam->rgb >> 8), static_cast<unsigned char>(beam->rgb)};
+    if (R_SetupFlashlight(*s_AdaptiveFlashlight, color, localPlayer, distance, beam->strength))
         R_AddVisibleDynamicLight(s_AdaptiveFlashlight);
     return true;
 }

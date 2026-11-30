@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -17,10 +19,11 @@ struct Sample
     std::uint32_t        rgb{};
 };
 
-struct Match
+struct Beam
 {
-    std::size_t index;
-    float       reach;
+    std::uint32_t rgb;
+    float         reach;
+    float         strength;
 };
 
 class Tracker
@@ -47,7 +50,9 @@ public:
     void ClearSamples()
     {
         m_LastSample = {};
-        m_LastReach  = 0;
+        m_Reach      = 0;
+        m_Period     = 0.1;
+        m_Jitter     = 0;
         m_Confirmed  = false;
         m_Refreshes  = 0;
         for (auto& recent : m_Recent)
@@ -57,10 +62,14 @@ public:
         }
     }
 
-    std::optional<Match> Select(double now, std::span<const Sample> samples, const float* eye, const float* forward)
+    std::optional<Beam> Update(double now, std::span<const Sample> samples, const float* eye, const float* forward)
     {
         UpdateTime(now);
-        if (m_Refreshes && now - m_LastRefresh > 0.35)
+        RecordAim(now, eye, forward);
+
+        const double sinceRefresh = now - m_LastRefresh;
+        const double timeout      = m_Confirmed ? HoldTime() + FadeTime : 0.35;
+        if (m_Refreshes && sinceRefresh >= timeout)
             ClearSamples();
 
         if (!m_HudOn && !m_Confirmed && now > m_ImpulseUntil)
@@ -70,56 +79,36 @@ public:
             return std::nullopt;
         }
 
-        std::optional<Match> selected;
-        for (std::size_t i = 0; i < samples.size(); ++i)
+        const Sample* selected = nullptr;
+        float         reach    = 0;
+        if (!m_Refreshes || sinceRefresh >= 0.025)
         {
-            const auto& sample = samples[i];
-            float       reach  = ReachIfAligned(sample, now, eye, forward);
-            // Reuse the last identified sample between network updates
-            // while the local camera turns and the sample is still live.
-            if (reach <= 0 && m_Confirmed && sample.die > now && SameSample(sample, m_LastSample))
-                reach = m_LastReach;
-            if (reach <= 0 || sample.die < m_LastSample.die)
-                continue;
-            if (m_Refreshes && (sample.rgb != m_LastSample.rgb || sample.decay != m_LastSample.decay))
-                continue;
-            if (!selected || sample.die > samples[selected->index].die ||
-                (sample.die == samples[selected->index].die && SameSample(sample, m_LastSample)))
-                selected = Match{i, reach};
-        }
-
-        if (!selected)
-            return std::nullopt;
-
-        const auto& sample   = samples[selected->index];
-        const auto  previous = m_LastSample;
-        // The same light slot can be visible for many rendered frames. Count
-        // newly expiring samples, including updates allocated into other slots.
-        if (!m_Refreshes || (sample.die > m_LastSample.die && (m_Confirmed || now - m_LastRefresh >= 0.025)))
-        {
-            m_LastSample  = sample;
-            m_LastReach   = selected->reach;
-            m_LastRefresh = now;
-            if (!m_Confirmed && ++m_Refreshes >= (m_HudOn ? 2 : 3))
+            for (const auto& sample : samples)
             {
-                m_Confirmed = true;
-                for (auto& recent : m_Recent)
-                    recent.replaced = recent.sample.rgb != 0;
+                // Re-rendering the same slot or finding a previously hidden
+                // duplicate cannot renew the beam.
+                if (!IsLiveCandidate(sample, now) || sample.die <= m_LastSample.die ||
+                    (m_Refreshes && (sample.rgb != m_LastSample.rgb || sample.decay != m_LastSample.decay)) ||
+                    (selected && sample.die <= selected->die) || ShouldSuppress(sample, now))
+                    continue;
+
+                const float alignedReach = MatchAim(sample, now, eye, forward);
+                if (alignedReach > 0)
+                {
+                    selected = &sample;
+                    reach    = alignedReach;
+                }
             }
-            Remember(sample);
         }
 
-        if (!m_Confirmed || !SameSample(sample, m_LastSample))
+        if (selected)
+            Observe(now, *selected, reach, samples);
+
+        if (!m_Confirmed)
             return std::nullopt;
 
-        // The server can deliver multiple refreshes between rendered frames.
-        // Keep close duplicates of either endpoint when turning to a new one.
-        for (const auto& other : samples)
-        {
-            if (IsLiveCandidate(other, now) && (Overlaps(other, sample) || Overlaps(other, previous)))
-                Remember(other);
-        }
-        return selected;
+        const auto fade = std::clamp((now - m_LastRefresh - HoldTime()) / FadeTime, 0.0, 1.0);
+        return Beam{m_LastSample.rgb, m_Reach, static_cast<float>(1.0 - fade)};
     }
 
     bool ShouldSuppress(const Sample& sample, double now) const
@@ -136,6 +125,83 @@ public:
     }
 
 private:
+    struct Aim
+    {
+        double               time = -1;
+        std::array<float, 3> eye{};
+        std::array<float, 3> forward{};
+    };
+
+    static constexpr double FadeTime = 0.1;
+
+    double HoldTime() const
+    {
+        return std::clamp(2 * m_Period + 2 * m_Jitter, 0.18, 0.45);
+    }
+
+    void RecordAim(double now, const float* eye, const float* forward)
+    {
+        // Sample at most 120 poses per second so high render rates do not
+        // shorten the history window.
+        const auto& last = m_AimHistory[(m_NextAim + m_AimHistory.size() - 1) % m_AimHistory.size()];
+        if (now - last.time < 1.0 / 120)
+            return;
+        m_AimHistory[m_NextAim] = {now, {eye[0], eye[1], eye[2]}, {forward[0], forward[1], forward[2]}};
+        m_NextAim               = (m_NextAim + 1) % m_AimHistory.size();
+    }
+
+    float MatchAim(const Sample& sample, double now, const float* eye, const float* forward) const
+    {
+        if (const float reach = ReachIfAligned(sample, eye, forward); reach > 0)
+            return reach;
+
+        for (std::size_t i = 0; i < m_AimHistory.size(); ++i)
+        {
+            const auto& aim = m_AimHistory[(m_NextAim + m_AimHistory.size() - 1 - i) % m_AimHistory.size()];
+            if (now - aim.time > 0.3)
+                break;
+            if (const float reach = ReachIfAligned(sample, aim.eye.data(), aim.forward.data()); reach > 0)
+                return reach;
+        }
+        return 0;
+    }
+
+    void Observe(double now, const Sample& sample, float reach, std::span<const Sample> samples)
+    {
+        const auto previous = m_LastSample;
+        if (m_Refreshes)
+        {
+            const double elapsed = now - m_LastRefresh;
+            m_Jitter += (std::abs(elapsed - m_Period) - m_Jitter) * 0.25;
+            m_Period += (elapsed - m_Period) * 0.25;
+        }
+
+        m_LastSample  = sample;
+        m_LastRefresh = now;
+        // A near wall shortens the observed ray. It does not establish a
+        // shorter beam for the next view direction.
+        if (reach > m_Reach)
+            m_Reach = reach;
+
+        if (!m_Confirmed && ++m_Refreshes >= (m_HudOn ? 2 : 3))
+        {
+            m_Confirmed = true;
+            for (auto& recent : m_Recent)
+                recent.replaced = recent.sample.rgb != 0;
+        }
+        Remember(sample);
+
+        if (m_Confirmed)
+        {
+            // A server can deliver overlapping refreshes between frames.
+            for (const auto& other : samples)
+            {
+                if (IsLiveCandidate(other, now) && (Overlaps(other, sample) || Overlaps(other, previous)))
+                    Remember(other);
+            }
+        }
+    }
+
     struct Observation
     {
         Sample sample{};
@@ -193,12 +259,8 @@ private:
         return sample.rgb && remaining > 0 && remaining <= 0.401 && sample.radius > 0 && sample.radius <= 512;
     }
 
-    static float ReachIfAligned(const Sample& sample, double now, const float* eye, const float* forward)
+    static float ReachIfAligned(const Sample& sample, const float* eye, const float* forward)
     {
-        // TE_DLIGHT beam endpoints are small, short-lived world lights.
-        if (!IsLiveCandidate(sample, now))
-            return 0;
-
         const float x     = sample.origin[0] - eye[0];
         const float y     = sample.origin[1] - eye[1];
         const float z     = sample.origin[2] - eye[2];
@@ -219,7 +281,11 @@ private:
     // different effect. Replaced samples stay hidden until their own expiry.
     std::array<Observation, 32> m_Recent{};
     Sample                      m_LastSample{};
-    float                       m_LastReach{};
+    std::array<Aim, 48>         m_AimHistory{};
+    std::size_t                 m_NextAim{};
+    float                       m_Reach{};
+    double                      m_Period = 0.1;
+    double                      m_Jitter{};
     double                      m_ImpulseUntil = -1;
     double                      m_LastTime{};
     double                      m_LastRefresh{};
