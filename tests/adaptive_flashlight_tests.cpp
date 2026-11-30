@@ -106,11 +106,11 @@ static void TestRejectedLights()
     assert(!tracker.ShouldSuppress(light, 50.2));
 }
 
-static void TestOverlappingSamplesDuringTurn()
+static void TestOverlappingSamplesDuringTurn(float decay)
 {
     Tracker tracker;
     Sample  lights[] = {
-        {{256, 0, 28}, 30.2f, 80, 0, 0xd8c080},
+        {{256, 0, 28}, 30.2f, 80, decay, 0xd8c080},
         {},
         {},
         {},
@@ -121,18 +121,18 @@ static void TestOverlappingSamplesDuringTurn()
 
     // Two refreshes arrive between rendered frames. An older spot lies just
     // outside the current aim tolerance but close to the tracked endpoint.
-    lights[1]        = {{259, 0, 28}, 30.3f, 80, 0, 0xd8c080};
-    lights[2]        = {{258, 37, 28}, 30.25f, 80, 0, 0xd8c080};
-    lights[3]        = {{258, 96, 28}, 30.25f, 80, 0, 0xd8c080};
-    lights[4]        = {{258, 37, 28}, 30.25f, 120, 0, 0xd8c080};
+    lights[1]        = {{259, 0, 28}, 30.3f, 80, decay, 0xd8c080};
+    lights[2]        = {{258, 37, 28}, 30.25f, 80 - 0.05f * decay, decay, 0xd8c080};
+    lights[3]        = {{258, 96, 28}, 30.25f, 80 - 0.05f * decay, decay, 0xd8c080};
+    lights[4]        = {{258, 37, 28}, 30.25f, 120, decay, 0xd8c080};
     const auto match = tracker.Select(30.1, lights, eye, forward);
     assert(match && match->index == 1);
     assert(tracker.ShouldSuppress(lights[2], 30.1));
     assert(!tracker.ShouldSuppress(lights[3], 30.1));
     assert(!tracker.ShouldSuppress(lights[4], 30.1));
 
-    lights[0]        = {{0, 256, 28}, 30.4f, 80, 0, 0xd8c080};
-    lights[4]        = {{258, -34, 28}, 30.32f, 80, 0, 0xd8c080};
+    lights[0]        = {{0, 256, 28}, 30.4f, 80, decay, 0xd8c080};
+    lights[4]        = {{258, -34, 28}, 30.32f, 80 + 0.02f * decay, decay, 0xd8c080};
     const auto moved = tracker.Select(30.2, lights, eye, turned);
     assert(moved && moved->index == 0);
     assert(tracker.ShouldSuppress(lights[2], 30.2));
@@ -152,5 +152,6 @@ int main()
     TestImpulseAndRepeatedRefreshes();
     TestHudAndClientTimeReset();
     TestRejectedLights();
-    TestOverlappingSamplesDuringTurn();
+    TestOverlappingSamplesDuringTurn(0);
+    TestOverlappingSamplesDuringTurn(100);
 }

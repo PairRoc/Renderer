@@ -174,10 +174,16 @@ private:
     static bool Overlaps(const Sample& sample, const Sample& anchor)
     {
         const float expiryDelta = sample.die - anchor.die;
-        const float x           = sample.origin[0] - anchor.origin[0];
-        const float y           = sample.origin[1] - anchor.origin[1];
-        const float z           = sample.origin[2] - anchor.origin[2];
-        return sample.rgb == anchor.rgb && sample.radius == anchor.radius && sample.decay == anchor.decay &&
+        // Compare the visible radius and the radius projected at expiry.
+        // An older copy may already have lost radius to engine decay.
+        const float radiusDelta        = sample.radius - anchor.radius;
+        const float decayAdjustedDelta = radiusDelta - anchor.decay * expiryDelta;
+        const bool  sameRadius         = radiusDelta == 0 ||
+            (anchor.decay > 0 && decayAdjustedDelta >= -1 && decayAdjustedDelta <= 1);
+        const float x = sample.origin[0] - anchor.origin[0];
+        const float y = sample.origin[1] - anchor.origin[1];
+        const float z = sample.origin[2] - anchor.origin[2];
+        return sample.rgb == anchor.rgb && sameRadius && sample.decay == anchor.decay &&
             expiryDelta >= -0.125f && expiryDelta <= 0.125f && x * x + y * y + z * z <= 48 * 48;
     }
 
