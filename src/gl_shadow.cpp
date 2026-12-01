@@ -1195,17 +1195,17 @@ void R_RenderShadowmapForDynamicLights(void)
                     R_LoadIdentityForWorldMatrix();
                     R_SetupPlayerViewWorldMatrix((*r_refdef.vieworg), (*r_refdef.viewangles));
 
-                    // Set up orthographic projection for this cascade
-                    float orthoSize = args->size; // Increase size for further cascades
+                    const float orthoSize = args->size;
+                    const float halfDepth = args->staticShadowHalfDepth;
 
                     R_LoadIdentityForProjectionMatrix();
-                    R_SetupOrthoProjectionMatrix(-orthoSize / 2, orthoSize / 2, -orthoSize / 2, orthoSize / 2, 2048, -2048, true);
+                    R_SetupOrthoProjectionMatrix(-orthoSize / 2, orthoSize / 2, -orthoSize / 2, orthoSize / 2, halfDepth, -halfDepth, true);
 
                     r_ortho            = true;
                     r_frustum_right    = 0;
                     r_frustum_top      = 0;
-                    r_znear            = 2048;
-                    r_zfar             = -2048;
+                    r_znear            = halfDepth;
+                    r_zfar             = -halfDepth;
                     r_xfov_currentpass = 0;
                     r_yfov_currentpass = 0;
 

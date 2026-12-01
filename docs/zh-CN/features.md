@@ -93,6 +93,10 @@ SSAO （屏幕空间环境光遮蔽）是一种在后处理阶段为场景添加
 
 `r_deferred_lighting` 设为1启用延迟着色渲染管线
 
+`r_shadow_auto_map 1` 为缺少手工 `light_dynamic` 的地图自动导入 BSP 中的常亮 `light_environment`、`light` 和 `light_spot`。首次启用后在地图内执行 `r_reload`，以后进图会自动加载。需要 `r_deferred_lighting 1`、`r_gamma_blend 0` 和 `r_shadow 1`。
+
+自动模式每个视野最多使用一盏太阳光和四盏通过可见性检查的局部灯。BSP 的烘焙光照继续作为底光。只有烘焙贴图、没有可用灯实体的地图保留原来的光照。`r_shadow_auto_map 0`（默认）关闭自动导入。
+
 `r_flashlight_enable` 用于启用基于探照灯的手电。 (只在延迟着色渲染管线下可用)
 
 `r_flashlight_auto 1`（默认）在 CS 系列多人游戏的本地第一人称视角自动识别部分 AMXX 自定义手电。原版手电优先。HUD 手电开启消息可直接点亮聚光灯，收到关灯消息时立即熄灭。HUD 路径使用 `r_flashlight_distance`，瞄准匹配的两次刷新可用于学习手电光点的颜色、衰减和半径。学到后直接过滤唯一匹配的点光。有多个匹配时使用当前和最近的瞄准方向区分，归属不明的光点仍然可见。仅发匿名动态光的服务器通过 `impulse 100` 和连续点光识别手电，停更时淡出，十秒内收到连续匹配的新光点可自动恢复。证据不足的点光按原样渲染。`r_flashlight_auto 0` 关闭兼容功能。聚光手电需要 `r_deferred_lighting 1`、`r_gamma_blend 0` 和 `r_flashlight_enable 1`。

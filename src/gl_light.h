@@ -30,6 +30,7 @@ public:
     int                             shadow{0};
     int                             dynamic_shadow_size{0};
     int                             static_shadow_size{};
+    float                           static_shadow_half_depth{2048.0f};
     float                           csm_lambda{0.5f};
     float                           csm_margin{0.15f};
     std::shared_ptr<IShadowTexture> pStaticShadowTexture;
@@ -63,6 +64,12 @@ public:
 extern std::vector<std::shared_ptr<CDynamicLight>> g_EngineDynamicLights;
 extern std::vector<std::shared_ptr<CDynamicLight>> g_BSPDynamicLights;
 extern std::vector<CVisibleDynamicLightEntry>      g_VisibleDynamicLights;
+
+class bspentity_t;
+void R_LoadAutomaticMapLights(const std::vector<bspentity_t*>& entities, size_t bspEntityCount);
+void R_ClearAutomaticMapLights();
+bool R_AutomaticMapLightsEnabled();
+void R_AddVisibleAutomaticMapLights();
 
 extern cvar_t* r_deferred_lighting;
 
@@ -163,6 +170,7 @@ typedef struct DirectionalLightCallbackArgs_s
 
     uint32_t staticShadowSize{0};
     uint32_t dynamicShadowSize{0};
+    float    staticShadowHalfDepth{2048.0f};
 
     float csmLambda{0.5f};  //0.5 by default
     float csmMargin{0.15f}; //0.15 by default

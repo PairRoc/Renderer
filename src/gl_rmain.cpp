@@ -477,7 +477,7 @@ bool R_IsRenderingGBuffer()
 
 bool R_IsRenderingManipulatedLightmap()
 {
-    return R_IsRenderingGBuffer() && g_BSPDynamicLights.size() > 0;
+    return R_IsRenderingGBuffer() && (!g_BSPDynamicLights.empty() || R_AutomaticMapLightsEnabled());
 }
 
 /*
@@ -2063,6 +2063,7 @@ void R_RenderViewStart(bool checkAdaptiveFlashlight)
         }
     }
 
+    R_AddVisibleAutomaticMapLights();
     R_AddVisibleEngineDynamicLights(checkAdaptiveFlashlight);
 }
 
@@ -4541,8 +4542,9 @@ void R_Reload_f(void)
     std::vector<bspentity_t*> vBSPEntities;
 
     R_ParseBSPEntities((*cl_worldmodel)->entities, vBSPEntities);
+    const auto bspEntityCount = vBSPEntities.size();
     R_LoadExternalEntities(vBSPEntities);
-    R_LoadBSPEntities(vBSPEntities);
+    R_LoadBSPEntities(vBSPEntities, bspEntityCount);
 
     for (auto ent : vBSPEntities)
     {

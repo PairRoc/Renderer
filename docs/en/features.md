@@ -91,6 +91,10 @@ The implementation is [HBAO or Horizon-Based-Ambient-Occlusion](https://github.c
 
 `r_deferred_lighting` set to 1 to enable deferred shading pipeline.
 
+`r_shadow_auto_map 1` imports constant `light_environment`, `light`, and `light_spot` entities from the BSP for maps without authored `light_dynamic` lights. After enabling it, run `r_reload` in the current map. Subsequent maps load the lights automatically. This requires `r_deferred_lighting 1`, `r_gamma_blend 0`, and `r_shadow 1`.
+
+Each view uses up to one sun and four visible local lights. The baked BSP lightmap remains the base lighting. Maps with only baked lightmaps keep their original lighting. Set `r_shadow_auto_map 0` (default) to disable automatic import.
+
 `r_flashlight_enable 1` enables spotlight flashlights. They require `r_deferred_lighting 1` and `r_gamma_blend 0`.
 
 `r_flashlight_auto 1` (default) recognizes some AMXX flashlights in the local first-person view in Counter-Strike multiplayer. The engine flashlight takes priority. A HUD flashlight-on message turns on a spotlight at `r_flashlight_distance`. A HUD flashlight-off message turns it off immediately. Two aimed refreshes can establish the point light’s color, decay and radius. A single sample matching these parameters is filtered directly. When several samples match, Renderer uses current and recent aim to identify the flashlight and keeps ambiguous lights visible. For servers that send anonymous point lights, Renderer uses `impulse 100` and repeated matching samples to confirm the flashlight. The beam fades when those samples stop. It can resume if matching samples return within ten seconds. Unconfirmed lights still render as point lights. Set `r_flashlight_auto 0` to disable this compatibility feature.

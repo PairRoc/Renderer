@@ -3710,8 +3710,9 @@ void R_LoadWorldResources(void)
     std::vector<bspentity_t*> vBSPEntities;
 
     R_ParseBSPEntities((*cl_worldmodel)->entities, vBSPEntities);
+    const auto bspEntityCount = vBSPEntities.size();
     R_LoadExternalEntities(vBSPEntities);
-    R_LoadBSPEntities(vBSPEntities);
+    R_LoadBSPEntities(vBSPEntities, bspEntityCount);
 
     for (auto ent : vBSPEntities)
     {
@@ -4345,6 +4346,7 @@ void R_ClearBSPEntities()
     r_flashlight_cone_texture_name.clear();
     g_EnvWaterControls.clear();
     g_BSPDynamicLights.clear();
+    R_ClearAutomaticMapLights();
 }
 
 static bspentity_t* current_parse_entity = NULL;
@@ -4939,7 +4941,7 @@ void R_ParseBSPEntity_Env_SSR_Control(bspentity_t* ent)
     R_ParseMapCvarSetMapValue(r_ssr_fade, ValueForKey(ent, "fade"));
 }
 
-void R_LoadBSPEntities(std::vector<bspentity_t*>& vBSPEntities)
+void R_LoadBSPEntities(std::vector<bspentity_t*>& vBSPEntities, size_t bspEntityCount)
 {
     for (auto ent : vBSPEntities)
     {
@@ -4999,6 +5001,8 @@ void R_LoadBSPEntities(std::vector<bspentity_t*>& vBSPEntities)
         }
 
     } //end for
+
+    R_LoadAutomaticMapLights(vBSPEntities, bspEntityCount);
 }
 
 void R_DrawBrushModel(cl_entity_t* e)

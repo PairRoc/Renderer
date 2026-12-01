@@ -322,7 +322,7 @@ void        R_ParseBSPEntities(const char* data, std::vector<bspentity_t*>& vBSP
 const char* ValueForKey(bspentity_t* ent, const char* key);
 const char* ValueForKeyEx(bspentity_t* ent, const char* key, epair_t** ppLastEPair);
 void        ValueForKeyExArray(bspentity_t* ent, const char* key, std::vector<const char*>& strArray);
-void        R_LoadBSPEntities(std::vector<bspentity_t*>& vBSPEntities);
+void        R_LoadBSPEntities(std::vector<bspentity_t*>& vBSPEntities, size_t bspEntityCount);
 void        R_LoadExternalEntities(std::vector<bspentity_t*>& vBSPEntities);
 void        R_FreeLightmapTextures(void);
 void        R_LoadBaseDecalTextures(void);

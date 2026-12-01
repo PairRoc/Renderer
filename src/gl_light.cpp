@@ -1,10 +1,16 @@
 #include "gl_local.h"
 #include "adaptive_flashlight.h"
+#include "bsp_light_import.h"
 #include "cubemap_shadow_gl.h"
 #include "pm_defs.h"
 #include <sstream>
+#include <unordered_map>
 
 cvar_t* r_deferred_lighting = nullptr;
+
+static cvar_t*                                     s_AutomaticMapShadows = nullptr;
+static std::shared_ptr<CDynamicLight>              s_AutomaticSun;
+static std::vector<std::shared_ptr<CDynamicLight>> s_AutomaticLocalLights;
 
 MapConVar* r_deferred_lightmap_pow   = nullptr;
 MapConVar* r_deferred_lightmap_scale = nullptr;
@@ -427,6 +433,7 @@ void R_LoadDLightProgramStates(void)
 void R_ShutdownLight(void)
 {
     g_BSPDynamicLights.clear();
+    R_ClearAutomaticMapLights();
     g_EngineDynamicLights.clear();
     g_VisibleDynamicLights.clear();
     s_AdaptiveFlashlight.reset();
@@ -463,7 +470,8 @@ void R_InitLight(void)
 {
     r_empty_vao = GL_GenVAO();
 
-    r_deferred_lighting = gEngfuncs.pfnRegisterVariable("r_deferred_lighting", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    r_deferred_lighting   = gEngfuncs.pfnRegisterVariable("r_deferred_lighting", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
+    s_AutomaticMapShadows = gEngfuncs.pfnRegisterVariable("r_shadow_auto_map", "0", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
 
     r_deferred_lightmap_pow   = R_RegisterMapCvar("r_deferred_lightmap_pow", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
     r_deferred_lightmap_scale = R_RegisterMapCvar("r_deferred_lightmap_scale", "1", FCVAR_ARCHIVE | FCVAR_CLIENTDLL);
@@ -881,6 +889,157 @@ void R_AddVisibleDynamicLight(const std::shared_ptr<CDynamicLight>& dynamicLight
     }
 }
 
+void R_ClearAutomaticMapLights()
+{
+    s_AutomaticSun.reset();
+    s_AutomaticLocalLights.clear();
+}
+
+void R_LoadAutomaticMapLights(const std::vector<bspentity_t*>& entities, size_t bspEntityCount)
+{
+    R_ClearAutomaticMapLights();
+    if (!s_AutomaticMapShadows || s_AutomaticMapShadows->value <= 0 || !g_BSPDynamicLights.empty() || bspEntityCount == 0)
+        return;
+
+    const auto world = *cl_worldmodel;
+    if (!world || !world->nodes)
+        return;
+
+    const auto key = [](bspentity_t* entity, const char* name) -> std::string_view {
+        const char* value = ValueForKey(entity, name);
+        return value ? std::string_view(value) : std::string_view{};
+    };
+
+    // Match target positions from the BSP itself, using RAD's first matching name.
+    std::unordered_map<std::string_view, bspentity_t*> targets;
+    for (size_t i = 0; i < bspEntityCount; ++i)
+    {
+        auto       entity = entities[i];
+        const auto name   = key(entity, "targetname");
+        if (!name.empty())
+            targets.try_emplace(name, entity);
+    }
+
+    const auto projection = BspLightImport::FitSunProjection(
+        {world->mins[0], world->mins[1], world->mins[2]},
+        {world->maxs[0], world->maxs[1], world->maxs[2]});
+    float sunPower = 0;
+
+    for (size_t i = 0; i < bspEntityCount; ++i)
+    {
+        auto       entity    = entities[i];
+        const auto classname = key(entity, "classname");
+        if (classname != "light" && classname != "light_spot" && classname != "light_environment")
+            continue;
+
+        const BspLightImport::Entity keys{
+            classname, key(entity, "origin"), key(entity, "_light"), key(entity, "target"),
+            key(entity, "targetname"), key(entity, "style"), key(entity, "spawnflags"),
+            key(entity, "angles"), key(entity, "angle"), key(entity, "pitch"),
+            key(entity, "_cone"), key(entity, "_cone2"), key(entity, "_fade")};
+        const auto target   = targets.find(keys.target);
+        const auto imported = BspLightImport::Convert(keys, target == targets.end() ? std::nullopt : BspLightImport::ReadVector(key(target->second, "origin")));
+        if (!imported)
+            continue;
+
+        const bool directional = imported->type == BspLightImport::Type::Directional;
+        if (directional && (!projection || imported->power <= sunPower))
+            continue;
+
+        auto light = std::make_shared<CDynamicLight>();
+        VectorCopy(imported->color, light->color);
+        VectorCopy(imported->angles, light->angles);
+        light->diffuse = imported->diffuse;
+        light->shadow  = 1;
+
+        if (directional)
+        {
+            VectorCopy(projection->center, light->origin);
+            light->type                     = DynamicLightType_Directional;
+            light->size                     = projection->width;
+            light->static_shadow_half_depth = projection->halfDepth;
+            light->static_shadow_size       = 2048;
+            light->dynamic_shadow_size      = 1024;
+            sunPower                        = imported->power;
+            s_AutomaticSun                  = std::move(light);
+            continue;
+        }
+
+        VectorCopy(imported->origin, light->origin);
+        if (Mod_PointInLeaf(light->origin, world)->contents == CONTENTS_SOLID)
+            continue;
+
+        light->size                = imported->range;
+        light->dynamic_shadow_size = 256;
+        if (imported->type == BspLightImport::Type::Spot)
+        {
+            light->type      = DynamicLightType_Spot;
+            light->distance  = imported->range;
+            light->coneAngle = imported->coneAngle;
+            light->size      = imported->range * std::tan(imported->coneAngle);
+        }
+        else
+        {
+            light->type = DynamicLightType_Point;
+        }
+        s_AutomaticLocalLights.emplace_back(std::move(light));
+    }
+
+    gEngfuncs.Con_Printf("Renderer automatic map shadows: %d sun, %u local lights\n",
+                         s_AutomaticSun ? 1 : 0, static_cast<unsigned>(s_AutomaticLocalLights.size()));
+}
+
+bool R_AutomaticMapLightsEnabled()
+{
+    return (s_AutomaticSun || !s_AutomaticLocalLights.empty()) &&
+        s_AutomaticMapShadows->value > 0 && R_ShouldRenderShadow();
+}
+
+void R_AddVisibleAutomaticMapLights()
+{
+    if (!R_AutomaticMapLightsEnabled() || !R_CanRenderGBuffer())
+        return;
+
+    if (s_AutomaticSun)
+        R_AddVisibleDynamicLight(s_AutomaticSun);
+
+    const auto start = g_VisibleDynamicLights.size();
+    for (const auto& light : s_AutomaticLocalLights)
+        R_AddVisibleDynamicLight(light);
+
+    constexpr size_t maxVisibleLocalLights = 4;
+    auto             first                 = g_VisibleDynamicLights.begin() + start;
+    if (g_VisibleDynamicLights.size() - start > maxVisibleLocalLights)
+    {
+        const auto score = [](const CVisibleDynamicLightEntry& entry) {
+            const auto&  light            = *entry.m_pDynamicLight;
+            const float  range            = light.type == DynamicLightType_Spot ? light.distance : light.size;
+            const double relativeDistance = VectorDistance((*r_refdef.vieworg), light.origin) / range;
+            return light.diffuse / (1.0 + relativeDistance * relativeDistance);
+        };
+        const auto limit = first + maxVisibleLocalLights;
+        std::partial_sort(first, limit, g_VisibleDynamicLights.end(), [&](const auto& a, const auto& b) {
+            return score(a) > score(b);
+        });
+        g_VisibleDynamicLights.erase(limit, g_VisibleDynamicLights.end());
+    }
+
+    // A player walking through the map must not accumulate one set of GPU
+    // shadow textures for every light they have ever passed.
+    for (const auto& light : s_AutomaticLocalLights)
+    {
+        if (light->pDynamicShadowTexture && std::none_of(first, g_VisibleDynamicLights.end(), [&](const auto& entry) {
+                return entry.m_pDynamicLight == light;
+            }))
+        {
+            light->pDynamicShadowTexture.reset();
+            light->pShadowCasterCache.reset();
+            light->shadowCache.Invalidate();
+            light->shadowProjectionValid = false;
+        }
+    }
+}
+
 /*
 	Purpose: iterate through all visible dynamic lights
 */
@@ -973,6 +1132,7 @@ void R_IterateVisibleDynamicLights(
                 args.dynamicShadowSize      = dynamicLight->dynamic_shadow_size;
                 args.staticShadowSize       = dynamicLight->static_shadow_size;
                 args.csmLambda              = dynamicLight->csm_lambda;
+                args.staticShadowHalfDepth  = dynamicLight->static_shadow_half_depth;
                 args.csmMargin              = dynamicLight->csm_margin;
             }
 
