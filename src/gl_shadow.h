@@ -68,6 +68,9 @@ bool R_ShouldRenderShadow(void);
 void R_RenderShadowMap(void);
 void R_InitShadow(void);
 void R_ShutdownShadow(void);
+
+cl_entity_t* R_GetLocalPlayerShadowCaster();
+
 bool R_IsCollectingShadowCasters(void);
 void R_CollectStudioShadowBounds(void);
 bool R_ShouldDrawCachedShadowEntity(cl_entity_t* ent);

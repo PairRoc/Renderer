@@ -3524,18 +3524,21 @@ void R_DrawWorldSurfaceModel(const std::shared_ptr<CWorldSurfaceModel>& pModel, 
 
     if (pModel->m_model == (*cl_worldmodel))
     {
-        int leafIndex = R_GetWorldLeafIndex((*cl_worldmodel), (*r_viewleaf));
+        const bool drawWholeWorld = (r_draw_classify & DRAW_CLASSIFY_WORLD_NO_PVS) != 0;
+        auto       viewLeaf       = drawWholeWorld ? nullptr : (*r_viewleaf);
+        const int  leafIndex      = viewLeaf ? R_GetWorldLeafIndex((*cl_worldmodel), viewLeaf) : 0;
 
         pLeaf = pModel->GetLeafByIndex(leafIndex);
 
         if (!pLeaf)
         {
-            R_GenerateWorldSurfaceModelLeaf(pModel, (*cl_worldmodel), (*r_viewleaf), true);
+            R_GenerateWorldSurfaceModelLeaf(pModel, (*cl_worldmodel), viewLeaf, true);
 
             pLeaf = pModel->GetLeafByIndex(leafIndex);
         }
 
-        if (pLeaf && !pLeaf->hABO)
+        // Wait for the whole-map geometry before caching the sun's static depth.
+        if (pLeaf && !pLeaf->hABO && !drawWholeWorld)
         {
             //Use previous leaf when current leaf not available
             pLeaf = g_WorldSurfaceRenderer.pCurrentWorldLeaf.lock();

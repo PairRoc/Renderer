@@ -11,6 +11,46 @@ static cvar_t* r_shadow_cache = NULL;
 // Studio and brush casters around the camera, rebuilt once per frame.
 static std::vector<ShadowCache::Caster> s_shadowCasters;
 
+static cl_entity_t s_LocalPlayerShadowCaster;
+static bool        s_bHasLocalPlayerShadowCaster = false;
+
+static bool R_PrepareLocalPlayerShadowCaster()
+{
+    if (!g_bIsCounterStrike || !r_drawentities->value || (*r_refdef.onlyClientDraws) ||
+        r_params.health <= 0 || r_params.spectator || r_params.intermission)
+        return false;
+
+    const auto localPlayer = gEngfuncs.GetLocalPlayer();
+    if (!localPlayer || (*cl_viewentity) != localPlayer->index || !R_IsRenderingFirstPersonView())
+        return false;
+
+    const auto state = R_GetPlayerState(localPlayer->index - 1);
+    if (!state || state->modelindex <= 0 || (state->effects & EF_NODRAW) || state->rendermode != kRenderNormal)
+        return false;
+
+    const auto model = gEngfuncs.hudGetModelByIndex(state->modelindex);
+    if (!model || model->type != mod_studio)
+        return false;
+
+    // The local body is normally absent in first person. Keep a separate
+    // entity so Studio draws the full model without the lower-body offsets.
+    auto& caster    = s_LocalPlayerShadowCaster;
+    caster          = *localPlayer;
+    caster.player   = true;
+    caster.model    = model;
+    caster.curstate = *state;
+    VectorCopy(cl_simorg, caster.origin);
+    VectorCopy(cl_simorg, caster.curstate.origin);
+    VectorCopy(state->angles, caster.angles);
+    caster.angles[YAW] = caster.curstate.angles[YAW] = r_params.cl_viewangles[YAW];
+    return true;
+}
+
+cl_entity_t* R_GetLocalPlayerShadowCaster()
+{
+    return R_IsRenderingShadowView() && s_bHasLocalPlayerShadowCaster ? &s_LocalPlayerShadowCaster : nullptr;
+}
+
 // Set while R_PrepareShadowCasters runs a Studio model through the normal
 // draw path only to compute its bounds.
 static ShadowCache::Caster* s_pCollectingCaster       = nullptr;
@@ -212,11 +252,17 @@ static void R_PrepareShadowCasters()
     r_draw_shadowview    = true;
     r_draw_nofrustumcull = true;
 
-    for (int i = 0; i < (*cl_numvisedicts); ++i)
+    const auto localCaster = R_GetLocalPlayerShadowCaster();
+    const int  visible     = (*cl_numvisedicts);
+    const int  count       = visible + (localCaster ? 1 : 0);
+    for (int i = 0; i < count; ++i)
     {
-        auto ent = cl_visedicts[i];
+        auto ent = i < visible ? cl_visedicts[i] : localCaster;
 
         if (!ent || !ent->model)
+            continue;
+
+        if (localCaster && i < visible && ent->index == localCaster->index)
             continue;
 
         if (ent->curstate.rendermode != kRenderNormal)
@@ -749,8 +795,10 @@ static ShadowCache::Light R_GetShadowCacheKey(const CDynamicLight& light)
     // light pass that has a static layer, see R_RenderShadowmapForDynamicLights.
     if (light.source_entity_index && (key.spot || key.staticSize > 0))
     {
-        auto sourceEntity = gEngfuncs.GetEntityByIndex(light.source_entity_index);
-        key.source        = reinterpret_cast<uintptr_t>(sourceEntity);
+        const auto sourceEntity = s_bHasLocalPlayerShadowCaster && light.source_entity_index == s_LocalPlayerShadowCaster.index ?
+            &s_LocalPlayerShadowCaster :
+            gEngfuncs.GetEntityByIndex(light.source_entity_index);
+        key.source              = reinterpret_cast<uintptr_t>(sourceEntity);
     }
 
     return key;
@@ -1232,6 +1280,8 @@ void R_RenderShadowmapForDynamicLights(void)
 
                         auto old_draw_classify = r_draw_classify;
                         r_draw_classify        = DRAW_CLASSIFY_WORLD;
+                        if (args->bBakedSun)
+                            r_draw_classify |= DRAW_CLASSIFY_WORLD_NO_PVS;
 
                         R_RenderScene();
 
@@ -1547,8 +1597,10 @@ void R_RenderShadowMap(void)
 {
     if (R_ShouldRenderShadow() && R_CanRenderGBuffer())
     {
+        s_bHasLocalPlayerShadowCaster = R_PrepareLocalPlayerShadowCaster();
         R_ResetShadowTextures();
         R_RenderShadowmapForDynamicLights();
+        s_bHasLocalPlayerShadowCaster = false;
 
         if (r_shadow_cache->value >= 2)
             R_ReportShadowCacheStats();

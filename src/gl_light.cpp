@@ -280,6 +280,9 @@ static void R_ResolveDLightProgram(program_state_t state, dlight_program_t* prog
         if (state & DLIGHT_PCF_ENABLED)
             defs << "#define PCF_ENABLED\n";
 
+        if (state & DLIGHT_BAKED_SUN_SHADOW_ENABLED)
+            defs << "#define BAKED_SUN_SHADOW_ENABLED\n";
+
         auto def = defs.str();
 
         CCompileShaderArgs args;
@@ -411,6 +414,7 @@ const program_state_mapping_t s_DLightProgramStateName[] = {
     {DLIGHT_DYNAMIC_CUBEMAP_SHADOW_TEXTURE_ENABLED, "DLIGHT_DYNAMIC_CUBEMAP_SHADOW_TEXTURE_ENABLED"},
     {DLIGHT_CSM_SHADOW_TEXTURE_ENABLED, "DLIGHT_CSM_SHADOW_TEXTURE_ENABLED"},
     {DLIGHT_PCF_ENABLED, "DLIGHT_PCF_ENABLED"},
+    {DLIGHT_BAKED_SUN_SHADOW_ENABLED, "DLIGHT_BAKED_SUN_SHADOW_ENABLED"},
 };
 
 void R_SaveDLightProgramStates(void)
@@ -960,6 +964,8 @@ void R_LoadAutomaticMapLights(const std::vector<bspentity_t*>& entities, size_t 
             light->static_shadow_half_depth = projection->halfDepth;
             light->static_shadow_size       = 2048;
             light->dynamic_shadow_size      = 1024;
+            light->bBakedSun                = true;
+            light->diffuse                  = (std::min)(imported->power / 400.0f, 0.65f);
             sunPower                        = imported->power;
             s_AutomaticSun                  = std::move(light);
             continue;
@@ -1136,6 +1142,7 @@ void R_IterateVisibleDynamicLights(
                 args.csmMargin              = dynamicLight->csm_margin;
             }
 
+            args.bBakedSun         = dynamicLight->bBakedSun;
             args.bVolume           = entry.m_bVolume;
             args.sourceEntityIndex = dynamicLight->source_entity_index;
 
@@ -1633,12 +1640,6 @@ void R_LightShadingPass(void)
     };
 
     const auto DirectionalLightCallback = [](DirectionalLightCallbackArgs* args, void* context) {
-        GL_BeginDebugGroup("R_LightShadingPass - DrawDirectionalLight");
-
-        GL_Set2D();
-
-        GL_BindVAO(r_empty_vao);
-
         program_state_t DLightProgramState = DLIGHT_DIRECTIONAL_ENABLED;
 
         std::shared_ptr<IShadowTexture> pStaticShadowTexture;
@@ -1659,6 +1660,21 @@ void R_LightShadingPass(void)
         {
             DLightProgramState |= DLIGHT_CSM_SHADOW_TEXTURE_ENABLED;
         }
+
+        if (args->bBakedSun)
+        {
+            constexpr program_state_t sunShadowTextures = DLIGHT_STATIC_SHADOW_TEXTURE_ENABLED | DLIGHT_CSM_SHADOW_TEXTURE_ENABLED;
+            if ((DLightProgramState & sunShadowTextures) != sunShadowTextures)
+                return;
+
+            DLightProgramState |= DLIGHT_BAKED_SUN_SHADOW_ENABLED;
+        }
+
+        GL_BeginDebugGroup("R_LightShadingPass - DrawDirectionalLight");
+
+        GL_Set2D();
+
+        GL_BindVAO(r_empty_vao);
 
         vec3_t angles = {args->angles[0], args->angles[1], args->angles[2]};
         vec3_t origin = {args->origin[0], args->origin[1], args->origin[2]};
@@ -1751,8 +1767,16 @@ void R_LightShadingPass(void)
             GL_BindTextureUnit(DSHADE_BIND_CSM_TEXTURE, GL_TEXTURE_2D_ARRAY, pDynamicShadowTexture->GetDepthTexture());
         }
 
+        // Automatic sunlight is already baked into the BSP. Attenuate it
+        // before adding the local lights, and preserve the lightmap alpha.
+        if (args->bBakedSun)
+            glBlendFuncSeparate(GL_ZERO, GL_ONE_MINUS_SRC_COLOR, GL_ZERO, GL_ONE);
+
         const uint32_t indices[] = {0, 1, 2, 2, 3, 0};
         glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_INT, indices);
+
+        if (args->bBakedSun)
+            glBlendFunc(GL_ONE, GL_ONE);
 
         if ((DLightProgramState & DLIGHT_CSM_SHADOW_TEXTURE_ENABLED) && pDynamicShadowTexture)
         {

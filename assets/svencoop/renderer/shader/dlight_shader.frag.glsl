@@ -169,11 +169,11 @@ float CalcShadowIntensity(sampler2DShadow shadowTex, vec3 World, vec3 Norm, vec3
 	float visibility = 0.0;
 
     {
-        // Depth bias to reduce light leaking and shadow acne
+        // The depth texture uses LEQUAL, so move the reference toward the light.
         float NdotL = max(dot(Norm, -LightDirection), 0.0);
         float slopeBias = 0.001 * (1.0 - NdotL);
         float constBias = 0.5 * shadowTexel.y; // scale with texel size
-        shadowCoords.z += max(slopeBias, constBias);
+        shadowCoords.z -= max(slopeBias, constBias);
 
         float texRes = shadowTexel.x;
         float invRes = shadowTexel.y;
@@ -271,7 +271,7 @@ float CalcCSMShadowIntensity(sampler2DArrayShadow shadowTex, vec3 World, vec3 No
     // Calculate shadow coordinates for selected cascade
     vec4 shadowCoords = csmMatrix[cascadeIndex] * vec4(World, 1.0);
 
-    shadowCoords.z += 0.001 * (cascadeIndex * 0.5 + 0.5);
+    shadowCoords.z -= 0.001 * (cascadeIndex * 0.5 + 0.5);
 
     float texRes = shadowTexel.x;
     float invRes = shadowTexel.y;
@@ -308,7 +308,7 @@ float CalcCSMShadowIntensity(sampler2DArrayShadow shadowTex, vec3 World, vec3 No
 
         float bias = 0.001 * (nextCascadeIndex * 0.5 + 0.5);
 
-        nextShadowCoords.z += bias;
+        nextShadowCoords.z -= bias;
 
         float nextVisibility = 0.0;
 
@@ -666,7 +666,10 @@ vec4 CalcDirectionalLight(vec3 World, vec3 Normal, vec2 vBaseTexCoord)
 
 #endif
 
-#if defined(STATIC_SHADOW_TEXTURE_ENABLED) || defined(CSM_SHADOW_TEXTURE_ENABLED)
+#if defined(BAKED_SUN_SHADOW_ENABLED)
+    // Only remove sunlight when a dynamic caster blocks a sunlit surface.
+    Color = vec4(Color.rgb * flStaticShadowIntensity * (1.0 - flCSMShadowIntensity), 0.0);
+#elif defined(STATIC_SHADOW_TEXTURE_ENABLED) || defined(CSM_SHADOW_TEXTURE_ENABLED)
     float flShadowIntensity = min(flStaticShadowIntensity, flCSMShadowIntensity);
 
     Color = Color * flShadowIntensity;

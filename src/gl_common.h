@@ -18,6 +18,7 @@
 #    define DRAW_CLASSIFY_DECAL           0x20
 #    define DRAW_CLASSIFY_WATER           0x40
 #    define DRAW_CLASSIFY_LIGHTMAP        0x80
+#    define DRAW_CLASSIFY_WORLD_NO_PVS    0x100
 
 #    define DRAW_CLASSIFY_ALL (DRAW_CLASSIFY_WORLD |           \
                                DRAW_CLASSIFY_SKYBOX |          \
@@ -248,6 +249,7 @@ public:
 #    define DLIGHT_DYNAMIC_CUBEMAP_SHADOW_TEXTURE_ENABLED 0x100ull
 #    define DLIGHT_CSM_SHADOW_TEXTURE_ENABLED             0x200ull
 #    define DLIGHT_PCF_ENABLED                            0x400ull
+#    define DLIGHT_BAKED_SUN_SHADOW_ENABLED               0x800ull
 
 #    define DFINAL_LINEAR_FOG_ENABLED           0x1ull
 #    define DFINAL_EXP_FOG_ENABLED              0x2ull

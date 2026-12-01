@@ -33,6 +33,7 @@ public:
     float                           static_shadow_half_depth{2048.0f};
     float                           csm_lambda{0.5f};
     float                           csm_margin{0.15f};
+    bool                            bBakedSun{};
     std::shared_ptr<IShadowTexture> pStaticShadowTexture;
     std::shared_ptr<IShadowTexture> pDynamicShadowTexture;
     int                             source_entity_index{};
@@ -175,6 +176,7 @@ typedef struct DirectionalLightCallbackArgs_s
     float csmLambda{0.5f};  //0.5 by default
     float csmMargin{0.15f}; //0.15 by default
 
+    bool bBakedSun{};
     bool bVolume{false};
     int  sourceEntityIndex{};
 } DirectionalLightCallbackArgs;

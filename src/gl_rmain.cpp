@@ -1356,6 +1356,13 @@ void R_DrawStudioEntity(bool bTransparent)
 
     if ((*currententity)->player)
     {
+        if ((*currententity) == R_GetLocalPlayerShadowCaster())
+        {
+            auto state = (*currententity)->curstate;
+            (*gpStudioInterface)->StudioDrawPlayer(STUDIO_RENDER, &state);
+            return;
+        }
+
         auto state = R_GetPlayerState((*currententity)->index - 1);
         if (!state)
             return;
@@ -3640,9 +3647,14 @@ void R_DrawEntitiesOnList(void)
     if (!r_drawentities->value)
         return;
 
+    const auto localCaster = R_GetLocalPlayerShadowCaster();
     for (int i = 0; i < (*cl_numvisedicts); ++i)
     {
-        (*currententity) = cl_visedicts[i];
+        auto ent = cl_visedicts[i];
+        if (localCaster && ent->index == localCaster->index)
+            continue;
+
+        (*currententity) = ent;
 
         if ((*currententity)->curstate.rendermode != kRenderNormal)
         {
@@ -3678,6 +3690,14 @@ void R_DrawEntitiesOnList(void)
 
             r_draw_deferredtrans = false;
         }
+    }
+
+    if (localCaster && (r_draw_classify & DRAW_CLASSIFY_OPAQUE_ENTITIES) && R_ShouldDrawCachedShadowEntity(localCaster))
+    {
+        const auto savedEntity = (*currententity);
+        (*currententity)       = localCaster;
+        R_DrawCurrentEntity(false);
+        (*currententity) = savedEntity;
     }
 }
 
