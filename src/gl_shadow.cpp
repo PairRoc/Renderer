@@ -42,7 +42,9 @@ static bool R_PrepareLocalPlayerShadowCaster()
     VectorCopy(cl_simorg, caster.origin);
     VectorCopy(cl_simorg, caster.curstate.origin);
     VectorCopy(state->angles, caster.angles);
-    caster.angles[YAW] = caster.curstate.angles[YAW] = r_params.cl_viewangles[YAW];
+    const float yaw           = r_params.cl_viewangles[1];
+    caster.angles[1]          = yaw;
+    caster.curstate.angles[1] = yaw;
     return true;
 }
 
